@@ -22,6 +22,22 @@ All notable changes to this project are documented here. The format is based on
   `ConvexError({ code: "INVALID_MAX_ATTEMPTS" })`; 0.1.0 stored them. What to do: pass
   non-empty strings, omit `idempotencyKey` instead of passing `""`, and use an integer
   `maxAttempts` of 1 or more.
+- **Breaking:** `enqueue` and `markSent` now reject oversized inputs with
+  `ConvexError({ code: "INVALID_ARGUMENT" })` and the message
+  `<field> must be at most <max> UTF-16 code units`: `messageId`, `transport`,
+  `idempotencyKey`, `subjectRef` (`enqueue`) and `providerId` (`markSent`) over 512, and `to`
+  or `from` over 4096. Length is counted in UTF-16 code units, as JavaScript `length` counts
+  them (an emoji counts 2). 0.1.0 stored any length. What to do: validate or truncate these
+  values before calling, and split a long `to` address list into several messages. Rows 0.1.0
+  stored with longer values stay readable (`get`, `listByStatus`) and still transition
+  (`markSending`, `markSent`, `markFailed`); their stored `to`, `from`, `transport`,
+  `messageId`, `subjectRef` and `idempotencyKey` are kept unchanged on update, a later
+  `markFailed` replaces their `error` with the new, truncated one and `markSent` clears it,
+  and an `enqueue` that repeats such an over-limit `idempotencyKey` now throws instead of
+  returning the old row. `markSent` on a message already `sent` stays a no-op whatever the
+  `providerId`. `markFailed` does not reject a long `error`: it keeps the first 2048 code
+  units (one fewer if the cut would split a surrogate pair), so a long provider error never
+  leaves a message stuck in `sending`.
 - `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap` and `createJmapSender` senders now
   reject CR or LF anywhere in `to`, as the docs and the SMTP helpers already did. Before, a
   line break at the start or end of `to`, or next to a comma, was trimmed away and the message

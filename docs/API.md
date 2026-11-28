@@ -71,7 +71,9 @@ is a free-form tag your sender can switch on.
 Checks, in order:
 
 1. `messageId`, `to`, `from`, `transport` and a supplied `idempotencyKey` must
-   not be `""` (`INVALID_ARGUMENT`).
+   not be `""`; `messageId`, `transport`, `idempotencyKey` and `subjectRef` must
+   be at most 512 and `to` and `from` at most 4096 UTF-16 code units, as
+   JavaScript `length` counts them (an emoji counts 2) (`INVALID_ARGUMENT`).
 2. `maxAttempts` (`opts.maxAttempts`, else the client default) must be an
    integer of 1 or more (`INVALID_MAX_ATTEMPTS`).
 3. If a stored message has the same `idempotencyKey`, nothing is inserted and
@@ -103,7 +105,10 @@ markSent(ctx, messageId: string, opts?: { providerId?: string }): Promise<null>
 Sets `sent`, stores `opts.providerId` and clears `error`. On a message already
 `sent` it returns `null` and changes nothing (the first `providerId` is kept).
 Throws `NOT_FOUND` for an unknown id and `TERMINAL_STATE` for a `failed`
-message. A `queued` message is accepted too.
+message. A `queued` message is accepted too. A `providerId` over 512 UTF-16
+code units throws `INVALID_ARGUMENT` (`providerId must be at most 512 UTF-16
+code units`) on a `queued` or `sending` message. On a message already `sent`
+the call stays a no-op, and a `failed` message throws `TERMINAL_STATE` first.
 
 ### `markFailed`
 
@@ -111,8 +116,10 @@ message. A `queued` message is accepted too.
 markFailed(ctx, messageId: string, opts?: { error?: string }): Promise<MarkFailedResult>
 ```
 
-Stores `opts.error`. If `attempts < maxAttempts` the message becomes `queued`
-and the result is `{ status: "queued", retried: true }`; otherwise it becomes
+Stores `opts.error`, cut to its first 2048 UTF-16 code units when longer (one
+fewer when the cut would split a surrogate pair, so an emoji is never broken);
+it never throws for a long `error`. If `attempts < maxAttempts` the message
+becomes `queued` and the result is `{ status: "queued", retried: true }`; otherwise it becomes
 `failed` and the result is `{ status: "failed", retried: false }`. It sends
 nothing and schedules nothing: the host schedules the next attempt. Throws
 `NOT_FOUND` for an unknown id and `TERMINAL_STATE` for a `sent` or `failed`
@@ -246,6 +253,7 @@ Component errors are `ConvexError`s whose `data` is `{ code, message }`
 | Code                   | Thrown by                                | Message                                                           |
 | ---------------------- | ---------------------------------------- | ----------------------------------------------------------------- |
 | `INVALID_ARGUMENT`     | `enqueue`                                | `<field> must not be empty`                                       |
+| `INVALID_ARGUMENT`     | `enqueue`, `markSent`                    | `<field> must be at most <max> UTF-16 code units`                 |
 | `INVALID_MAX_ATTEMPTS` | `enqueue`                                | `maxAttempts must be a positive integer`                          |
 | `DUPLICATE_MESSAGE`    | `enqueue`                                | `message "<messageId>" already exists`                            |
 | `NOT_FOUND`            | `markSending`, `markSent`, `markFailed`  | `message "<messageId>" not found`                                 |
