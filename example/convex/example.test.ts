@@ -1204,6 +1204,26 @@ describe("email — input length caps (UTF-16 code units)", () => {
     expect(sent?.providerId).toBe(atLimit);
   });
 
+  test("markSent on a failed message with a providerId over 512 is TERMINAL_STATE", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueueStrict, {
+      messageId: "m_failed_cap",
+      payload: { subject: "s", html: "h" },
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await t.mutation(api.example.markSending, { messageId: "m_failed_cap" });
+      await t.mutation(api.example.markFailed, { messageId: "m_failed_cap" });
+    }
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.markSent, {
+          messageId: "m_failed_cap",
+          providerId: "p".repeat(MAX_ID_LENGTH + 1),
+        }),
+      ),
+    ).toMatchObject({ code: "TERMINAL_STATE" });
+  });
+
   async function failWith(error: string): Promise<string | undefined> {
     const t = setup();
     await t.mutation(api.example.enqueue, { messageId: "m_err", ...BASE });

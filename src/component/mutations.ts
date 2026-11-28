@@ -193,8 +193,9 @@ export const markSending = mutation({
  *
  * @throws `ConvexError({ code: "NOT_FOUND" })` when no message has `messageId`.
  * @throws `ConvexError({ code: "INVALID_ARGUMENT" })` when `providerId` is longer
- *   than `MAX_ID_LENGTH` (512 UTF-16 code units) and the message is not yet
- *   `sent` (a replay on a `sent` message stays a no-op).
+ *   than `MAX_ID_LENGTH` (512 UTF-16 code units) and the message is `queued`
+ *   or `sending` (a replay on a `sent` message stays a no-op; a `failed`
+ *   message throws `TERMINAL_STATE`).
  * @throws `ConvexError({ code: "TERMINAL_STATE" })` when the message is already
  *   `failed` (a final state may not be transitioned out of).
  */
@@ -215,13 +216,13 @@ export const markSent = mutation({
     if (msg.status === "sent") {
       return null;
     }
-    assertMaxLength("providerId", args.providerId, MAX_ID_LENGTH);
     if (msg.status === "failed") {
       throw new ConvexError({
         code: "TERMINAL_STATE",
         message: `message "${args.messageId}" is already failed and cannot transition`,
       });
     }
+    assertMaxLength("providerId", args.providerId, MAX_ID_LENGTH);
 
     await ctx.db.patch("messages", msg._id, {
       status: "sent",

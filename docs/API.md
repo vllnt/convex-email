@@ -107,7 +107,8 @@ Sets `sent`, stores `opts.providerId` and clears `error`. On a message already
 Throws `NOT_FOUND` for an unknown id and `TERMINAL_STATE` for a `failed`
 message. A `queued` message is accepted too. A `providerId` over 512 UTF-16
 code units throws `INVALID_ARGUMENT` (`providerId must be at most 512 UTF-16
-code units`), except on a message already `sent`, where the call stays a no-op.
+code units`) on a `queued` or `sending` message. On a message already `sent`
+the call stays a no-op, and a `failed` message throws `TERMINAL_STATE` first.
 
 ### `markFailed`
 
