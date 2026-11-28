@@ -1,6 +1,6 @@
 {
   "name": "@vllnt/convex-email",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "TypeScript Convex component for outbound transactional email: durable send queue, retry budget, idempotent enqueue, delivery status, SMTP and JMAP senders.",
   "license": "MIT",
   "type": "module",
@@ -115,7 +115,7 @@
     "url": "https://github.com/vllnt/convex-email"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "publishConfig": {
     "access": "public"

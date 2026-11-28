@@ -4,7 +4,7 @@
 
 Install `@vllnt/convex-email` (builds from `main` use the `canary` dist-tag).
 Peer dependency `convex@^1.45.0`; optional `nodemailer@^8.0.4 || ^9.0.0 ||
-^10.0.0` only for `@vllnt/convex-email/smtp`. ES modules only. Mount it with
+^10.0.0` only for `@vllnt/convex-email/smtp`. Node.js 20+. ES modules only. Mount it with
 `app.use(email)` from `@vllnt/convex-email/convex.config` and call it through
 `new Email<TPayload>(components.email, { payloadValidator?, maxAttempts? })`
 from host functions. Methods: `enqueue(ctx, messageId, to, from, transport,

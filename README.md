@@ -528,6 +528,10 @@ longer matches.
   breaks.
 - The payload is stored in the component's table and returned by `get`. Do not
   put secrets in it.
+- `buildEmailCreate` and `buildSubmitRequest` return objects with a
+  `keywords: { "$seen": true }` key, so returning or storing one as a Convex
+  value throws (`Field name $seen starts with a '$'`). Call `sendViaJmap` or
+  `createJmapSender` instead, or keep the object inside the action.
 - There is no suppression list, consent check or rate limit. Check those before
   you call `enqueue`.
 
@@ -540,9 +544,8 @@ longer matches.
   `@vllnt/convex-email/smtp`. Importing that entry without `nodemailer` fails
   with `ERR_MODULE_NOT_FOUND`. Prefer 10.1.4 or later: the GitHub Advisory
   Database lists advisories for every earlier release.
-- Node.js: `package.json` `engines` says `>=18`, but convex 1.45 to 1.48 need
-  Node.js 20 or later, convex 1.49 and later need 22, and nodemailer 10 needs
-  20.
+- Node.js 20 or later (`package.json` `engines` is `>=20`, the floor of
+  convex 1.45 and nodemailer 10). convex 1.49 and later need Node.js 22.
 - ES modules only (no CommonJS build).
 - Runtimes: `@vllnt/convex-email` and `@vllnt/convex-email/jmap` run in the
   default Convex runtime, with no `"use node"`. JMAP sending and discovery call

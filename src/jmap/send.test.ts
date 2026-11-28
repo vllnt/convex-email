@@ -99,21 +99,21 @@ describe("buildEmailCreate", () => {
   test("builds a multipart/alternative body when text and html are both set", () => {
     const { email, envelope } = buildEmailCreate(
       {
-        to: "to@x.com",
-        from: "from@x.com",
+        to: "to@example.com",
+        from: "from@example.com",
         subject: "Hi",
         text: "plain",
         html: "<p>h</p>",
-        replyTo: "r@x.com",
+        replyTo: "r@example.com",
         headers: { "X-Tag": "welcome" },
       },
       { mailboxId: "mb1" },
     );
     expect(email.mailboxIds).toEqual({ mb1: true });
-    expect(email.from).toEqual([{ email: "from@x.com" }]);
-    expect(email.to).toEqual([{ email: "to@x.com" }]);
+    expect(email.from).toEqual([{ email: "from@example.com" }]);
+    expect(email.to).toEqual([{ email: "to@example.com" }]);
     expect(email.subject).toBe("Hi");
-    expect(email.replyTo).toEqual([{ email: "r@x.com" }]);
+    expect(email.replyTo).toEqual([{ email: "r@example.com" }]);
     expect(email["header:X-Tag:asText"]).toBe("welcome");
     const structure = email.bodyStructure as { type: string };
     expect(structure.type).toBe("multipart/alternative");
@@ -122,14 +122,14 @@ describe("buildEmailCreate", () => {
       html: { value: "<p>h</p>" },
     });
     expect(envelope).toEqual({
-      mailFrom: { email: "from@x.com" },
-      rcptTo: [{ email: "to@x.com" }],
+      mailFrom: { email: "from@example.com" },
+      rcptTo: [{ email: "to@example.com" }],
     });
   });
 
   test("builds an html-only body and omits subject/replyTo/headers when absent", () => {
     const { email } = buildEmailCreate(
-      { to: "to@x.com", from: "f@x.com", html: "<p>h</p>" },
+      { to: "to@example.com", from: "f@example.com", html: "<p>h</p>" },
       BUILD_CONFIG,
     );
     expect((email.bodyStructure as { type: string }).type).toBe("text/html");
@@ -141,7 +141,7 @@ describe("buildEmailCreate", () => {
 
   test("builds a text-only body", () => {
     const { email } = buildEmailCreate(
-      { to: "to@x.com", from: "f@x.com", text: "plain" },
+      { to: "to@example.com", from: "f@example.com", text: "plain" },
       BUILD_CONFIG,
     );
     expect((email.bodyStructure as { type: string }).type).toBe("text/plain");
@@ -150,14 +150,14 @@ describe("buildEmailCreate", () => {
 
   test("falls back to config.from and splits a comma-separated recipient list", () => {
     const { email, envelope } = buildEmailCreate(
-      { to: "a@x.com, b@x.com ,c@x.com", text: "x" },
-      { ...BUILD_CONFIG, from: "cfg@x.com" },
+      { to: "a@example.com, b@example.com ,c@example.com", text: "x" },
+      { ...BUILD_CONFIG, from: "cfg@example.com" },
     );
-    expect(email.from).toEqual([{ email: "cfg@x.com" }]);
+    expect(email.from).toEqual([{ email: "cfg@example.com" }]);
     expect(email.to).toEqual([
-      { email: "a@x.com" },
-      { email: "b@x.com" },
-      { email: "c@x.com" },
+      { email: "a@example.com" },
+      { email: "b@example.com" },
+      { email: "c@example.com" },
     ]);
     expect(envelope.rcptTo).toHaveLength(3);
   });
@@ -166,51 +166,51 @@ describe("buildEmailCreate", () => {
     expect(() =>
       buildEmailCreate(
         { to: "", text: "x" },
-        { ...BUILD_CONFIG, from: "f@x.com" },
+        { ...BUILD_CONFIG, from: "f@example.com" },
       ),
     ).toThrow(/`to`/);
     expect(() =>
       buildEmailCreate(
         { to: 5 as unknown as string, text: "x" },
-        { ...BUILD_CONFIG, from: "f@x.com" },
+        { ...BUILD_CONFIG, from: "f@example.com" },
       ),
     ).toThrow(/`to`/);
   });
 
   test("rejects a missing from (neither message nor config)", () => {
     expect(() =>
-      buildEmailCreate({ to: "t@x.com", text: "x" }, BUILD_CONFIG),
+      buildEmailCreate({ to: "t@example.com", text: "x" }, BUILD_CONFIG),
     ).toThrow(/`from`/);
     expect(() =>
-      buildEmailCreate({ to: "t@x.com", from: "  ", text: "x" }, BUILD_CONFIG),
+      buildEmailCreate({ to: "t@example.com", from: "  ", text: "x" }, BUILD_CONFIG),
     ).toThrow(/`from`/);
   });
 
   test("rejects a body with neither text nor html", () => {
     expect(() =>
-      buildEmailCreate({ to: "t@x.com", from: "f@x.com" }, BUILD_CONFIG),
+      buildEmailCreate({ to: "t@example.com", from: "f@example.com" }, BUILD_CONFIG),
     ).toThrow(/text.*html/);
   });
 
   test("rejects a recipient list that resolves to no addresses", () => {
     expect(() =>
       buildEmailCreate(
-        { to: " , , ", from: "f@x.com", text: "x" },
+        { to: " , , ", from: "f@example.com", text: "x" },
         BUILD_CONFIG,
       ),
     ).toThrow(/at least one address/);
   });
 
   test("rejects CRLF injection in from, to, replyTo, subject, and headers", () => {
-    const base = { to: "t@x.com", from: "f@x.com", text: "x" };
+    const base = { to: "t@example.com", from: "f@example.com", text: "x" };
     expect(() =>
-      buildEmailCreate({ ...base, from: "f@x.com\r\nX" }, BUILD_CONFIG),
+      buildEmailCreate({ ...base, from: "f@example.com\r\nX" }, BUILD_CONFIG),
     ).toThrow(/`from`/);
     expect(() =>
-      buildEmailCreate({ ...base, to: "t@x.com\nBcc: e" }, BUILD_CONFIG),
+      buildEmailCreate({ ...base, to: "t@example.com\nBcc: e" }, BUILD_CONFIG),
     ).toThrow(/`to`/);
     expect(() =>
-      buildEmailCreate({ ...base, replyTo: "r@x.com\rX" }, BUILD_CONFIG),
+      buildEmailCreate({ ...base, replyTo: "r@example.com\rX" }, BUILD_CONFIG),
     ).toThrow(/`replyTo`/);
     expect(() =>
       buildEmailCreate({ ...base, subject: "Hi\r\nInjected" }, BUILD_CONFIG),
@@ -222,12 +222,43 @@ describe("buildEmailCreate", () => {
       buildEmailCreate({ ...base, headers: { "X-A": "v\r\nC" } }, BUILD_CONFIG),
     ).toThrow(/headers/);
   });
+
+  test.each(["a@example.com,\r\nb@example.com", "a@example.com\r\n"])(
+    "rejects CR/LF that the address split would trim away (%j)",
+    (to) => {
+      expect(() =>
+        buildEmailCreate({ to, from: "f@example.com", text: "x" }, BUILD_CONFIG),
+      ).toThrow("jmap message: `to` must not contain CR or LF");
+    },
+  );
+
+  test("treats explicitly undefined optional fields as absent", () => {
+    const { email } = buildEmailCreate(
+      {
+        to: "t@example.com",
+        from: undefined,
+        subject: undefined,
+        text: undefined,
+        html: "<p>h</p>",
+        replyTo: undefined,
+        headers: undefined,
+      },
+      { ...BUILD_CONFIG, from: "cfg@example.com" },
+    );
+    expect(email.from).toEqual([{ email: "cfg@example.com" }]);
+    expect("subject" in email).toBe(false);
+    expect("replyTo" in email).toBe(false);
+    expect(email.bodyStructure).toEqual({ type: "text/html", partId: "html" });
+    expect(Object.keys(email).filter((key) => key.startsWith("header:"))).toEqual(
+      [],
+    );
+  });
 });
 
 describe("buildSubmitRequest", () => {
   test("assembles the Email/set + EmailSubmission/set two-call batch", () => {
     const req = buildSubmitRequest(
-      { to: "to@x.com", from: "f@x.com", html: "<p>h</p>" },
+      { to: "to@example.com", from: "f@example.com", html: "<p>h</p>" },
       CONFIG,
     );
     expect(req.using).toEqual([
@@ -372,7 +403,7 @@ describe("sendViaJmap (injected fetch)", () => {
     const { fetchFn, calls } = queueFetch([res(sendOkBody("E1", "S1"))]);
     const result = await sendViaJmap(
       fetchFn,
-      { to: "to@x.com", from: "f@x.com", html: "<p>h</p>" },
+      { to: "to@example.com", from: "f@example.com", html: "<p>h</p>" },
       CONFIG,
     );
     expect(result).toEqual({ messageId: "S1", emailId: "E1" });
@@ -389,7 +420,7 @@ describe("sendViaJmap (injected fetch)", () => {
     await expect(
       sendViaJmap(
         fetchFn,
-        { to: "t@x.com", from: "f@x.com", text: "x" },
+        { to: "t@example.com", from: "f@example.com", text: "x" },
         CONFIG,
       ),
     ).rejects.toThrow(/HTTP 401/);
@@ -400,7 +431,7 @@ describe("sendViaJmap (injected fetch)", () => {
     await expect(
       sendViaJmap(
         fetchFn,
-        { to: "t@x.com", from: "f@x.com", text: "x" },
+        { to: "t@example.com", from: "f@example.com", text: "x" },
         {
           ...CONFIG,
           endpoint: "",
@@ -413,10 +444,21 @@ describe("sendViaJmap (injected fetch)", () => {
   test("rejects an invalid message before any fetch", async () => {
     const { fetchFn, calls } = queueFetch([res(sendOkBody())]);
     await expect(
-      sendViaJmap(fetchFn, { to: "", from: "f@x.com", text: "x" }, CONFIG),
+      sendViaJmap(fetchFn, { to: "", from: "f@example.com", text: "x" }, CONFIG),
     ).rejects.toThrow(/`to`/);
     expect(calls).toHaveLength(0);
   });
+
+  test.each(["a@example.com,\r\nb@example.com", "a@example.com\r\n"])(
+    "rejects CR/LF in `to` before any fetch (%j)",
+    async (to) => {
+      const { fetchFn, calls } = queueFetch([res(sendOkBody())]);
+      await expect(
+        sendViaJmap(fetchFn, { to, from: "f@example.com", text: "x" }, CONFIG),
+      ).rejects.toThrow("jmap message: `to` must not contain CR or LF");
+      expect(calls).toHaveLength(0);
+    },
+  );
 });
 
 describe("discoverJmapSession", () => {
@@ -433,8 +475,8 @@ describe("discoverJmapSession", () => {
           "Identity/get",
           {
             list: [
-              { id: "idA", email: "a@x.com" },
-              { id: "idB", email: "b@x.com" },
+              { id: "idA", email: "a@example.com" },
+              { id: "idB", email: "b@example.com" },
             ],
           },
           "0",
@@ -456,7 +498,7 @@ describe("discoverJmapSession", () => {
     const cfg = await discoverJmapSession(fetchFn, {
       sessionUrl,
       token: "tok",
-      from: "b@x.com",
+      from: "b@example.com",
     });
     expect(cfg).toEqual({
       endpoint: "https://mail.example.com/jmap",
@@ -464,7 +506,7 @@ describe("discoverJmapSession", () => {
       accountId: "acc1",
       identityId: "idB",
       mailboxId: "mbSent",
-      from: "b@x.com",
+      from: "b@example.com",
     });
   });
 
@@ -479,7 +521,7 @@ describe("discoverJmapSession", () => {
       token: "tok",
     });
     expect(cfg.identityId).toBe("idA");
-    expect(cfg.from).toBe("a@x.com");
+    expect(cfg.from).toBe("a@example.com");
     expect(cfg.mailboxId).toBe("mbDrafts");
   });
 
@@ -492,7 +534,7 @@ describe("discoverJmapSession", () => {
     const cfg = await discoverJmapSession(fetchFn, {
       sessionUrl,
       token: "tok",
-      from: "nomatch@x.com",
+      from: "nomatch@example.com",
     });
     expect(cfg.identityId).toBe("idA");
     expect(cfg.mailboxId).toBe("mbFirst");
@@ -596,7 +638,7 @@ describe("discoverJmapSession", () => {
         methodResponses: [
           [
             "Identity/get",
-            { list: [42, { id: "idA" }, { id: "idOk", email: "ok@x.com" }] },
+            { list: [42, { id: "idA" }, { id: "idOk", email: "ok@example.com" }] },
             "0",
           ],
         ],
@@ -617,8 +659,8 @@ describe("createJmapSender", () => {
     const { fetchFn, calls } = queueFetch([res(sendOkBody("E1", "S1"))]);
     const send = createJmapSender(CONFIG, fetchFn);
     const result = await send({
-      to: "to@x.com",
-      from: "f@x.com",
+      to: "to@example.com",
+      from: "f@example.com",
       html: "<p>h</p>",
     });
     expect(result).toEqual({ messageId: "S1", emailId: "E1" });

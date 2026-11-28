@@ -1,4 +1,5 @@
 import { convexTest } from "convex-test";
+import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, components } from "./_generated/api";
 import schema from "./schema";
@@ -29,8 +30,8 @@ describe("email — happy path (the durable send queue)", () => {
     const t = setup();
     const { messageId, deduplicated } = await t.mutation(api.example.enqueue, {
       messageId: "m1",
-      to: "user@x.com",
-      from: "no-reply@app.com",
+      to: "user@example.com",
+      from: "no-reply@example.org",
       transport: "jmap",
       payload: { subject: "Hi", html: "<p>Welcome</p>" },
       subjectRef: "subject_42",
@@ -40,8 +41,8 @@ describe("email — happy path (the durable send queue)", () => {
 
     const queued = await t.query(api.example.get, { messageId: "m1" });
     expect(queued?.status).toBe("queued");
-    expect(queued?.to).toBe("user@x.com");
-    expect(queued?.from).toBe("no-reply@app.com");
+    expect(queued?.to).toBe("user@example.com");
+    expect(queued?.from).toBe("no-reply@example.org");
     expect(queued?.transport).toBe("jmap");
     expect(queued?.payload).toEqual({ subject: "Hi", html: "<p>Welcome</p>" });
     expect(queued?.subjectRef).toBe("subject_42");
@@ -74,8 +75,8 @@ describe("email — happy path (the durable send queue)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "m_retry",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "m_retry" });
@@ -98,8 +99,8 @@ describe("email — happy path (the durable send queue)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "m_dup_sent",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "m_dup_sent" });
@@ -125,8 +126,8 @@ describe("email — happy path (the durable send queue)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "m_nopay",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     const msg = await t.query(api.example.get, { messageId: "m_nopay" });
@@ -137,8 +138,8 @@ describe("email — happy path (the durable send queue)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "m_bare",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     const optional = [
@@ -201,8 +202,8 @@ describe("email — idempotency (dedup prevents double-enqueue)", () => {
     const t = setup();
     const first = await t.mutation(api.example.enqueue, {
       messageId: "m_idem_1",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
       idempotencyKey: "welcome:user_7",
     });
@@ -210,8 +211,8 @@ describe("email — idempotency (dedup prevents double-enqueue)", () => {
     // a retried submit under a different messageId, same key → no new row
     const second = await t.mutation(api.example.enqueue, {
       messageId: "m_idem_2",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
       idempotencyKey: "welcome:user_7",
     });
@@ -273,15 +274,15 @@ describe("email — adversarial transitions", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "dup",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await expect(
       t.mutation(api.example.enqueue, {
         messageId: "dup",
-        to: "u@x.com",
-        from: "f@x.com",
+        to: "u@example.com",
+        from: "f@example.com",
         transport: "jmap",
       }),
     ).rejects.toThrow(/already exists/);
@@ -291,8 +292,8 @@ describe("email — adversarial transitions", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "m_claim",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "m_claim" });
@@ -321,8 +322,8 @@ describe("email — adversarial transitions", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "term_s",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "term_s" });
@@ -339,8 +340,8 @@ describe("email — adversarial transitions", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "term_r",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "term_r" });
@@ -356,8 +357,8 @@ describe("email — concurrency", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "race",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     const results = await Promise.allSettled([
@@ -376,22 +377,22 @@ describe("email — listByStatus (paginated polling)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "p1",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     vi.setSystemTime(10);
     await t.mutation(api.example.enqueue, {
       messageId: "p2",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     vi.setSystemTime(20);
     await t.mutation(api.example.enqueue, {
       messageId: "p3",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     // move one out of queued
@@ -417,8 +418,8 @@ describe("email — listByStatus (paginated polling)", () => {
       vi.setSystemTime(i);
       await t.mutation(api.example.enqueue, {
         messageId: `q${i}`,
-        to: "u@x.com",
-        from: "f@x.com",
+        to: "u@example.com",
+        from: "f@example.com",
         transport: "jmap",
       });
     }
@@ -475,23 +476,23 @@ describe("email — mount-safety (independent named mount)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "shared",
-      to: "main@x.com",
-      from: "f@x.com",
+      to: "main@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     const r = await t.mutation(api.example.enqueueImport, {
       messageId: "shared",
-      to: "import@x.com",
-      from: "f@x.com",
+      to: "import@example.com",
+      from: "f@example.com",
     });
     expect(r.messageId).toBe("shared");
     expect(r.deduplicated).toBe(false);
     expect((await t.query(api.example.get, { messageId: "shared" }))?.to).toBe(
-      "main@x.com",
+      "main@example.com",
     );
     expect(
       (await t.query(api.example.getImport, { messageId: "shared" }))?.to,
-    ).toBe("import@x.com");
+    ).toBe("import@example.com");
     expect(await t.mutation(api.example.pruneImport, {})).toBe(0);
   });
 });
@@ -502,8 +503,8 @@ describe("email — prune (bounded + self-rescheduling)", () => {
     // terminal sent + old
     await t.mutation(api.example.enqueue, {
       messageId: "old_sent",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "old_sent" });
@@ -520,15 +521,15 @@ describe("email — prune (bounded + self-rescheduling)", () => {
     // queued (never pruned) + a fresh terminal after the cutoff
     await t.mutation(api.example.enqueue, {
       messageId: "still_queued",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     vi.setSystemTime(1_000);
     await t.mutation(api.example.enqueue, {
       messageId: "new_sent",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "new_sent" });
@@ -553,8 +554,8 @@ describe("email — prune (bounded + self-rescheduling)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "d",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "d" });
@@ -574,8 +575,8 @@ describe("email — prune (bounded + self-rescheduling)", () => {
       const t = setup();
       const args = {
         messageId: "m1",
-        to: "user@x.com",
-        from: "no-reply@app.com",
+        to: "user@example.com",
+        from: "no-reply@example.org",
         transport: "jmap",
         [field]: "",
       };
@@ -593,8 +594,8 @@ describe("email — prune (bounded + self-rescheduling)", () => {
       await expect(
         t.mutation(api.example.enqueue, {
           messageId: "m1",
-          to: "user@x.com",
-          from: "no-reply@app.com",
+          to: "user@example.com",
+          from: "no-reply@example.org",
           transport: "jmap",
           maxAttempts,
         }),
@@ -628,8 +629,8 @@ describe("email — prune (bounded + self-rescheduling)", () => {
     for (let i = 0; i < 5; i++) {
       await t.mutation(api.example.enqueue, {
         messageId: `t${i}`,
-        to: "u@x.com",
-        from: "f@x.com",
+        to: "u@example.com",
+        from: "f@example.com",
         transport: "jmap",
       });
       await t.mutation(api.example.markSending, { messageId: `t${i}` });
@@ -651,8 +652,8 @@ describe("email — prune (bounded + self-rescheduling)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "b_s",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.markSending, { messageId: "b_s" });
@@ -694,15 +695,15 @@ describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "ok1",
-      to: "user@x.com",
-      from: "no-reply@app.com",
+      to: "user@example.com",
+      from: "no-reply@example.org",
       transport: "smtp",
       payload: { subject: "Hi", html: "<p>Welcome</p>" },
     });
     await t.mutation(api.example.enqueue, {
       messageId: "bad1",
-      to: "bounce@x.com",
-      from: "no-reply@app.com",
+      to: "bounce@example.com",
+      from: "no-reply@example.org",
       transport: "smtp",
     });
 
@@ -710,13 +711,13 @@ describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
     expect(outcomes).toContainEqual({
       messageId: "ok1",
       outcome: "sent",
-      providerId: "<smtp-user@x.com>",
+      providerId: "<smtp-user@example.com>",
     });
     expect(outcomes).toContainEqual({ messageId: "bad1", outcome: "failed" });
 
     const sent = await t.query(api.example.get, { messageId: "ok1" });
     expect(sent?.status).toBe("sent");
-    expect(sent?.providerId).toBe("<smtp-user@x.com>");
+    expect(sent?.providerId).toBe("<smtp-user@example.com>");
 
     // the bounce re-queued (attempts remain under the default budget of 5)
     const bounced = await t.query(api.example.get, { messageId: "bad1" });
@@ -736,8 +737,8 @@ describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
       vi.setSystemTime(i);
       await t.mutation(api.example.enqueue, {
         messageId: `f${i}`,
-        to: "user@x.com",
-        from: "no-reply@app.com",
+        to: "user@example.com",
+        from: "no-reply@example.org",
         transport: "smtp",
         payload: { subject: "s", html: "<p>h</p>" },
       });
@@ -755,15 +756,15 @@ describe("email — queue → JMAP send wiring (flushQueuedOverJmap)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "j_ok",
-      to: "user@x.com",
-      from: "no-reply@app.com",
+      to: "user@example.com",
+      from: "no-reply@example.org",
       transport: "jmap",
       payload: { subject: "Hi", html: "<p>Welcome</p>" },
     });
     await t.mutation(api.example.enqueue, {
       messageId: "j_bad",
-      to: "bounce@x.com",
-      from: "no-reply@app.com",
+      to: "bounce@example.com",
+      from: "no-reply@example.org",
       transport: "jmap",
     });
 
@@ -771,13 +772,13 @@ describe("email — queue → JMAP send wiring (flushQueuedOverJmap)", () => {
     expect(outcomes).toContainEqual({
       messageId: "j_ok",
       outcome: "sent",
-      providerId: "jmap-user@x.com",
+      providerId: "jmap-user@example.com",
     });
     expect(outcomes).toContainEqual({ messageId: "j_bad", outcome: "failed" });
 
     const sent = await t.query(api.example.get, { messageId: "j_ok" });
     expect(sent?.status).toBe("sent");
-    expect(sent?.providerId).toBe("jmap-user@x.com");
+    expect(sent?.providerId).toBe("jmap-user@example.com");
 
     // the bounce re-queued (attempts remain under the default budget of 5)
     const bounced = await t.query(api.example.get, { messageId: "j_bad" });
@@ -797,15 +798,15 @@ describe("email — multi-transport routing (flushQueuedRouted)", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "r_smtp",
-      to: "user@x.com",
-      from: "no-reply@app.com",
+      to: "user@example.com",
+      from: "no-reply@example.org",
       transport: "smtp",
       payload: { subject: "S", html: "<p>via smtp</p>" },
     });
     await t.mutation(api.example.enqueue, {
       messageId: "r_jmap",
-      to: "user2@x.com",
-      from: "no-reply@app.com",
+      to: "user2@example.com",
+      from: "no-reply@example.org",
       transport: "jmap",
       payload: { subject: "J", html: "<p>via jmap</p>" },
     });
@@ -815,19 +816,19 @@ describe("email — multi-transport routing (flushQueuedRouted)", () => {
       messageId: "r_smtp",
       transport: "smtp",
       outcome: "sent",
-      providerId: "<smtp-user@x.com>",
+      providerId: "<smtp-user@example.com>",
     });
     expect(outcomes).toContainEqual({
       messageId: "r_jmap",
       transport: "jmap",
       outcome: "sent",
-      providerId: "jmap-user2@x.com",
+      providerId: "jmap-user2@example.com",
     });
 
     const smtpMsg = await t.query(api.example.get, { messageId: "r_smtp" });
-    expect(smtpMsg?.providerId).toBe("<smtp-user@x.com>");
+    expect(smtpMsg?.providerId).toBe("<smtp-user@example.com>");
     const jmapMsg = await t.query(api.example.get, { messageId: "r_jmap" });
-    expect(jmapMsg?.providerId).toBe("jmap-user2@x.com");
+    expect(jmapMsg?.providerId).toBe("jmap-user2@example.com");
   });
 });
 
@@ -836,8 +837,8 @@ describe("email — host/component table isolation", () => {
     const t = setup();
     await t.mutation(api.example.enqueue, {
       messageId: "iso",
-      to: "u@x.com",
-      from: "f@x.com",
+      to: "u@example.com",
+      from: "f@example.com",
       transport: "jmap",
     });
     await t.mutation(api.example.addNote, { messageId: "iso", note: "hi" });
@@ -849,5 +850,277 @@ describe("email — host/component table isolation", () => {
     await t.mutation(api.example.addNote, { messageId: "orphan", note: "x" });
     expect(await t.query(api.example.getNote, { messageId: "orphan" })).toBe("x");
     expect(await t.query(api.example.get, { messageId: "orphan" })).toBeNull();
+  });
+});
+
+/** Settle `promise` and return the `data` of the `ConvexError` it rejected with. */
+async function convexErrorData(promise: Promise<unknown>): Promise<unknown> {
+  const error = await promise.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(error).toBeInstanceOf(ConvexError);
+  return error instanceof ConvexError ? error.data : undefined;
+}
+
+/** A host parser that accepts only `{ subject: string; html: string }`. */
+function receiptParser(value: unknown): { subject: string; html: string } {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("subject" in value) ||
+    !("html" in value) ||
+    typeof value.subject !== "string" ||
+    typeof value.html !== "string"
+  ) {
+    throw new Error("invalid payload: expected { subject, html }");
+  }
+  return { subject: value.subject, html: value.html };
+}
+
+const BASE = {
+  to: "u@example.com",
+  from: "f@example.com",
+  transport: "jmap",
+} as const;
+
+describe("email — transitions from queued without a claim", () => {
+  test("markSent on a queued message is accepted", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueue, { messageId: "q_sent", ...BASE });
+    await t.mutation(api.example.markSent, {
+      messageId: "q_sent",
+      providerId: "p1",
+    });
+    const msg = await t.query(api.example.get, { messageId: "q_sent" });
+    expect(msg?.status).toBe("sent");
+    expect(msg?.providerId).toBe("p1");
+    expect(msg?.attempts).toBe(0);
+  });
+
+  test("markFailed on a queued message keeps attempts and records error", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueue, { messageId: "q_fail", ...BASE });
+    const result = await t.mutation(api.example.markFailed, {
+      messageId: "q_fail",
+      error: "rejected before send",
+    });
+    expect(result).toEqual({ status: "queued", retried: true });
+    const msg = await t.query(api.example.get, { messageId: "q_fail" });
+    expect(msg?.status).toBe("queued");
+    expect(msg?.attempts).toBe(0);
+    expect(msg?.error).toBe("rejected before send");
+  });
+});
+
+describe("email — listByStatus ordering", () => {
+  test("a re-queued message keeps its place (ordered by createdAt)", async () => {
+    const t = setup();
+    for (const [index, messageId] of ["o1", "o2", "o3"].entries()) {
+      vi.setSystemTime(index * 10);
+      await t.mutation(api.example.enqueue, { messageId, ...BASE });
+    }
+    vi.setSystemTime(100);
+    await t.mutation(api.example.markSending, { messageId: "o1" });
+    await t.mutation(api.example.markFailed, { messageId: "o1", error: "421" });
+    const queued = await t.query(api.example.listByStatus, {
+      status: "queued",
+      paginationOpts: { cursor: null, numItems: 10 },
+    });
+    expect(queued.page.map((m) => m.messageId)).toEqual(["o1", "o2", "o3"]);
+    expect(queued.page[0]?.updatedAt).toBe(100);
+  });
+});
+
+describe("email — prune frees ids and keys", () => {
+  test("a pruned messageId and idempotencyKey can be used again", async () => {
+    const t = setup();
+    const args = { messageId: "reuse", ...BASE, idempotencyKey: "k:reuse" };
+    await t.mutation(api.example.enqueue, args);
+    await t.mutation(api.example.markSending, { messageId: "reuse" });
+    await t.mutation(api.example.markSent, { messageId: "reuse" });
+    vi.setSystemTime(1_000);
+    expect(await t.mutation(api.example.prune, { before: 1_000 })).toBe(1);
+    expect(await t.mutation(api.example.enqueue, args)).toEqual({
+      messageId: "reuse",
+      deduplicated: false,
+    });
+    const msg = await t.query(api.example.get, { messageId: "reuse" });
+    expect(msg?.status).toBe("queued");
+    expect(msg?.idempotencyKey).toBe("k:reuse");
+    expect(msg?.createdAt).toBe(1_000);
+  });
+});
+
+describe("email — prune argument bounds", () => {
+  test("batch 500 (the maximum) is accepted", async () => {
+    const t = setup();
+    expect(await t.mutation(api.example.prune, { batch: 500 })).toBe(0);
+  });
+
+  test.each([Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "before %s gives INVALID_BEFORE",
+    async (before) => {
+      const t = setup();
+      expect(
+        await convexErrorData(t.mutation(api.example.prune, { before })),
+      ).toEqual({ code: "INVALID_BEFORE", message: "before must be finite" });
+    },
+  );
+});
+
+describe("email — maxAttempts validation", () => {
+  const invalid = {
+    code: "INVALID_MAX_ATTEMPTS",
+    message: "maxAttempts must be a positive integer",
+  };
+
+  test.each([0, Number.POSITIVE_INFINITY])(
+    "a client default maxAttempts of %s gives INVALID_MAX_ATTEMPTS",
+    async (maxAttempts) => {
+      const t = setup();
+      const data = await t.run((ctx) =>
+        convexErrorData(
+          new Email(components.email, { maxAttempts }).enqueue(
+            ctx,
+            "bad_default",
+            BASE.to,
+            BASE.from,
+            BASE.transport,
+          ),
+        ),
+      );
+      expect(data).toEqual(invalid);
+      expect(await t.query(api.example.get, { messageId: "bad_default" })).toBeNull();
+    },
+  );
+
+  test("a per-call maxAttempts of Infinity gives INVALID_MAX_ATTEMPTS", async () => {
+    const t = setup();
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.enqueue, {
+          messageId: "inf",
+          ...BASE,
+          maxAttempts: Number.POSITIVE_INFINITY,
+        }),
+      ),
+    ).toEqual(invalid);
+  });
+});
+
+describe("email — payloadValidator on read", () => {
+  test("get and listByStatus throw when a stored payload no longer matches", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueue, {
+      messageId: "stale",
+      ...BASE,
+      payload: { subject: "old shape" },
+    });
+    await expect(
+      t.query(api.example.getStrict, { messageId: "stale" }),
+    ).rejects.toThrow("invalid payload: expected { subject, html }");
+    const outcome = await t.run(async (ctx) => {
+      const strict = new Email(components.email, {
+        payloadValidator: receiptParser,
+      });
+      return strict
+        .listByStatus(ctx, "queued", { cursor: null, numItems: 10 })
+        .then(
+          () => "resolved",
+          (error: unknown) => (error instanceof Error ? error.message : "?"),
+        );
+    });
+    expect(outcome).toBe("invalid payload: expected { subject, html }");
+  });
+});
+
+describe("email — error shape (ConvexError data)", () => {
+  test("INVALID_ARGUMENT", async () => {
+    const t = setup();
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.enqueue, { ...BASE, messageId: "" }),
+      ),
+    ).toEqual({ code: "INVALID_ARGUMENT", message: "messageId must not be empty" });
+  });
+
+  test("INVALID_MAX_ATTEMPTS", async () => {
+    const t = setup();
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.enqueue, { messageId: "m", ...BASE, maxAttempts: 0 }),
+      ),
+    ).toEqual({
+      code: "INVALID_MAX_ATTEMPTS",
+      message: "maxAttempts must be a positive integer",
+    });
+  });
+
+  test("DUPLICATE_MESSAGE", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueue, { messageId: "dup", ...BASE });
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.enqueue, { messageId: "dup", ...BASE }),
+      ),
+    ).toEqual({
+      code: "DUPLICATE_MESSAGE",
+      message: 'message "dup" already exists',
+    });
+  });
+
+  test("NOT_FOUND", async () => {
+    const t = setup();
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.markSending, { messageId: "ghost" }),
+      ),
+    ).toEqual({ code: "NOT_FOUND", message: 'message "ghost" not found' });
+  });
+
+  test("TERMINAL_STATE", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueue, { messageId: "done", ...BASE });
+    await t.mutation(api.example.markSent, { messageId: "done" });
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.markFailed, { messageId: "done" }),
+      ),
+    ).toEqual({
+      code: "TERMINAL_STATE",
+      message: 'message "done" is already sent and cannot transition',
+    });
+  });
+
+  test("INVALID_TRANSITION", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueue, { messageId: "busy", ...BASE });
+    await t.mutation(api.example.markSending, { messageId: "busy" });
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.markSending, { messageId: "busy" }),
+      ),
+    ).toEqual({
+      code: "INVALID_TRANSITION",
+      message: 'message "busy" is already sending',
+    });
+  });
+
+  test("INVALID_BATCH", async () => {
+    const t = setup();
+    expect(
+      await convexErrorData(t.mutation(api.example.prune, { batch: 0 })),
+    ).toEqual({
+      code: "INVALID_BATCH",
+      message: "batch must be an integer between 1 and 500",
+    });
+  });
+
+  test("INVALID_BEFORE", async () => {
+    const t = setup();
+    expect(
+      await convexErrorData(t.mutation(api.example.prune, { before: Number.NaN })),
+    ).toEqual({ code: "INVALID_BEFORE", message: "before must be finite" });
   });
 });
