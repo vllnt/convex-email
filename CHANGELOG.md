@@ -59,7 +59,8 @@ All notable changes to this project are documented here. The format is based on
   updated to match.
 - Internal: CI, release, test, doc-contract and release-age tooling; development dependencies
   upgraded; example addresses use `example.com` and `example.org`; no update bot; pnpm via
-  Corepack in CI; publish gates and package-test type-checks run in parallel.
+  Corepack in CI; publish gates and package-test type-checks run in parallel; every push to
+  `main` publishes a canary.
 
 ### Fixed
 

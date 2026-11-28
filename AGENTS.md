@@ -198,7 +198,7 @@ second instance (`app.use(component, { name })`) for a static partition.
 | JMAP transport API (`sendViaJmap` / `discoverJmapSession` / `createJmapSender` / `JmapConfig` / `JmapMessage`) | README API table, Quick start and Common tasks, `docs/API.md` JMAP section, `vitest.config.mts` `coverage.include`, `llms.txt` context |
 | `coverage.include` (a new covered source file) | `vitest.config.mts` include list; a new file without a test fails CI |
 | Lifecycle / state machine | `docs/API.md` mutation sections, Key design decisions above |
-| Shipped files (`package.json` `files`, a new bundled doc) | `REQUIRED_FILES` in `scripts/check-package-docs.mjs` (run by `pnpm lint`), `publish.yml` push `paths`, README "For coding agents" note |
+| Shipped files (`package.json` `files`, a new bundled doc) | `REQUIRED_FILES` in `scripts/check-package-docs.mjs` (run by `pnpm lint`), README "For coding agents" note |
 | README sections, examples, Links block or footer | `scripts/check-documentation.mjs` contract (run by `pnpm test:package`; its own test runs in `pnpm lint`); README `ts` examples must compile and the README test must pass |
 | Any change to `llms.txt` | `pnpm generate:llms` validates the index and its links (it generates nothing; `llms.txt` is the only LLM index) |
 
