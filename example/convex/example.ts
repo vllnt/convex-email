@@ -170,7 +170,7 @@ export const enqueueStrict = mutation({
   },
   returns: v.object({ messageId: v.string(), deduplicated: v.boolean() }),
   handler: (ctx, { messageId, ...options }) =>
-    strictEmail.enqueue(ctx, messageId, "to@x.com", "from@x.com", "jmap", options),
+    strictEmail.enqueue(ctx, messageId, "to@example.com", "from@example.com", "jmap", options),
 });
 
 export const getStrict = query({
@@ -213,7 +213,7 @@ export const getNote = query({
 function fakeSmtpTransport(): SmtpTransport {
   return {
     sendMail: (options): Promise<SmtpSendInfo> => {
-      if (options.to === "bounce@x.com") {
+      if (options.to === "bounce@example.com") {
         return Promise.reject(new Error("550 mailbox unavailable"));
       }
       return Promise.resolve({
@@ -294,7 +294,7 @@ const jmapConfig: JmapConfig = {
  * A fake JMAP `fetch` — stands in for the host's runtime `fetch` so the queue→JMAP
  * wiring is exercised in edge-runtime with no network. It reads the recipient out
  * of the `Email/set` create and returns a JMAP success body, except for
- * `bounce@x.com`, which it fails with a non-2xx status (so `sendViaJmap` throws and
+ * `bounce@example.com`, which it fails with a non-2xx status (so `sendViaJmap` throws and
  * the host calls `markFailed`). A real host instead passes its own
  * `(url, init) => fetch(url, init)` to `sendViaJmap` / `createJmapSender` in a
  * plain Convex action — no `"use node"`.
@@ -306,7 +306,7 @@ function fakeJmapFetch(): JmapFetch {
     };
     const emailCall = (body.methodCalls ?? []).find((c) => c[0] === "Email/set");
     const to = emailCall?.[1]?.create?.draft?.to?.[0]?.email;
-    if (to === "bounce@x.com") {
+    if (to === "bounce@example.com") {
       return Promise.resolve({
         ok: false,
         status: 550,

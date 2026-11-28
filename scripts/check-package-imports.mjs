@@ -18,7 +18,8 @@ import process from "node:process";
  * consumer project, first without the optional `nodemailer` peer and then with
  * it. Without `nodemailer`, every entry except `./smtp` must load, and `./smtp`
  * must fail because `nodemailer` is missing. With it, `./smtp` must load and
- * export `createSmtpSender`. Run `pnpm build` first.
+ * export `createSmtpSender` with the lowest `nodemailer` in the peer range and
+ * with the tested one. Run `pnpm build` first.
  *
  * Usage: node scripts/check-package-imports.mjs [package-dir]
  */
@@ -190,19 +191,24 @@ try {
     }
   }
 
-  pnpmAdd(consumer, [
-    `nodemailer@${installedVersion(directory, "nodemailer")}`,
-  ]);
-  const smtp = tryImport(
-    consumer,
-    `${manifest.name}${SMTP_ENTRY.slice(1)}`,
-    "createSmtpSender",
-  );
-  report(
-    `${manifest.name}/smtp imports with nodemailer and exports createSmtpSender`,
-    smtp.ok,
-    smtp.message,
-  );
+  // The lowest nodemailer the optional peer range allows, then the tested one.
+  const floor = /\d+\.\d+\.\d+/u.exec(
+    manifest.peerDependencies?.nodemailer ?? "",
+  )?.[0];
+  if (floor === undefined) throw new Error("cannot read the nodemailer peer range");
+  for (const version of [floor, installedVersion(directory, "nodemailer")]) {
+    pnpmAdd(consumer, [`nodemailer@${version}`]);
+    const smtp = tryImport(
+      consumer,
+      `${manifest.name}${SMTP_ENTRY.slice(1)}`,
+      "createSmtpSender",
+    );
+    report(
+      `${manifest.name}/smtp imports with nodemailer ${version} and exports createSmtpSender`,
+      smtp.ok,
+      smtp.message,
+    );
+  }
 } finally {
   rmSync(workspace, { force: true, recursive: true });
 }

@@ -126,9 +126,52 @@ try {
     convexHost(packageDirectory, examples),
     examples,
   );
-  compile(hostFiles, "ESNext", "vite/client,node");
+  // The Quick start failure path: every send fails, so `deliver` marks the
+  // message failed and reschedules itself until the default 5 attempts are spent.
+  const failurePath = "convex/email-failure.test.ts";
+  writeFileSync(
+    join(temporary, failurePath),
+    `/// <reference types="vite/client" />
+import { register } from "${metadata.name}/test";
+import { convexTest } from "convex-test";
+import { afterEach, expect, test, vi } from "vitest";
+
+import { api, internal } from "./_generated/api";
+import schema from "./schema";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+test("a failing send is retried and ends failed after maxAttempts", async () => {
+  vi.useFakeTimers();
+  for (const name of ["API_URL", "TOKEN", "ACCOUNT_ID", "IDENTITY_ID", "MAILBOX_ID"]) {
+    vi.stubEnv(\`JMAP_\${name}\`, "test");
+  }
+  const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetch);
+  const t = convexTest(schema, import.meta.glob("./**/*.ts"));
+  register(t);
+  const messageId = await t.mutation(internal.email.sendWelcome, {
+    userId: "user-2",
+    to: "ada@example.com",
+  });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(await t.query(api.email.status, { messageId })).toBe("failed");
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+`,
+  );
+  const readmeFiles = [...hostFiles, failurePath];
+  compile(readmeFiles, "ESNext", "vite/client,node");
+  // Hosts with exactOptionalPropertyTypes must be able to copy the examples too.
+  compile(readmeFiles, "ESNext", "vite/client,node", [
+    "--exactOptionalPropertyTypes",
+  ]);
   console.log("OK    README examples type-check against the installed dist");
-  // The README's own vitest.config.mts runs its test example.
+  // The README's own vitest.config.mts runs its test example and the failure path.
   run("npx", ["--no-install", "vitest", "run"]);
 
   // Every typed entry point resolves for a NodeNext consumer too.

@@ -2,7 +2,8 @@
 
 **Compatibility:** `convex@^1.45.0`; optional
 `nodemailer@^8.0.4 || ^9.0.0 || ^10.0.0`, only for
-[`@vllnt/convex-email/smtp`](#smtp-transport). ES modules only.
+[`@vllnt/convex-email/smtp`](#smtp-transport). Node.js 20 or later
+(`engines.node` `>=20`). ES modules only.
 
 ## Entry points
 
@@ -358,7 +359,12 @@ The `Email/set` create object and the submission envelope. `from` is
 `message.from`, else `config.from`. `to` is split on commas. With both `text`
 and `html` the body is `multipart/alternative`. Each header becomes a
 `header:<Name>:asText` property. The email is filed in `config.mailboxId` with
-the `$seen` keyword. The return type is not exported by name.
+the `$seen` keyword. Throws on CR or LF anywhere in `to`, `from`, `replyTo`,
+`subject` and `headers`. The return type is not exported by name.
+
+The `email` object has a `keywords: { "$seen": true }` key, so returning or
+storing it as a Convex value throws (`Field name $seen starts with a '$'`).
+Keep it inside the action, or call `sendViaJmap` / `createJmapSender`.
 
 ### `buildSubmitRequest`
 
@@ -368,7 +374,8 @@ buildSubmitRequest(message: JmapMessage, config: JmapConfig): { using: string[];
 
 The full request body: `using` the core, mail and submission capabilities,
 then `Email/set` and `EmailSubmission/set` (with `config.identityId` and the
-envelope).
+envelope). The body carries the same `$seen` key as `buildEmailCreate`, so do
+not return or store it as a Convex value.
 
 ### `parseSubmitResponse`
 
@@ -398,14 +405,18 @@ interface JmapConfig {
 ```ts
 interface JmapMessage {
   to: string; // one address or a comma-separated list
-  from?: string; // else JmapConfig.from
-  subject?: string;
-  text?: string; // one of text or html is required
-  html?: string;
-  replyTo?: string;
-  headers?: Record<string, string>;
+  from?: string | undefined; // else JmapConfig.from
+  subject?: string | undefined;
+  text?: string | undefined; // one of text or html is required
+  html?: string | undefined;
+  replyTo?: string | undefined;
+  headers?: Record<string, string> | undefined;
 }
 ```
+
+Every optional field also accepts `undefined`, which means the field is
+absent, so `subject: message.payload?.subject` type-checks with
+`exactOptionalPropertyTypes`.
 
 ### `JmapSendResult`
 
@@ -536,14 +547,18 @@ interface SmtpConfig {
 ```ts
 interface SmtpMessage {
   to: string;
-  from?: string; // else SmtpConfig.from
-  subject?: string;
-  text?: string; // one of text or html is required
-  html?: string;
-  replyTo?: string;
-  headers?: Record<string, string>;
+  from?: string | undefined; // else SmtpConfig.from
+  subject?: string | undefined;
+  text?: string | undefined; // one of text or html is required
+  html?: string | undefined;
+  replyTo?: string | undefined;
+  headers?: Record<string, string> | undefined;
 }
 ```
+
+Every optional field also accepts `undefined`, which means the field is
+absent, so `subject: message.payload?.subject` type-checks with
+`exactOptionalPropertyTypes`.
 
 ### `SmtpMailOptions`
 

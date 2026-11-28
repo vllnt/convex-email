@@ -87,7 +87,8 @@ interface EmailCreate {
  * Build the JMAP `Email` create object and the submission envelope from a
  * {@link JmapMessage}: resolve `from` (message → `config.from`), require one of
  * `text`/`html`, and reject CR/LF in `to`/`from`/`replyTo`/`subject`/`headers`.
- * Pure.
+ * Pure. The `email` object carries `keywords: { $seen: true }`, which is not a
+ * valid Convex field name: keep it inside the action, never return or store it.
  *
  * @param message - The outbound message.
  * @param config - The resolved config (for the `from` default + the mailbox).
@@ -109,14 +110,12 @@ export function buildEmailCreate(
   if (message.text === undefined && message.html === undefined) {
     throw new Error("jmap message: one of `text` or `html` is required");
   }
+  assertNoCrlf("to", message.to);
   const recipients = splitAddresses(message.to);
   if (recipients.length === 0) {
     throw new Error("jmap message: `to` must contain at least one address");
   }
   assertNoCrlf("from", from);
-  for (const rcpt of recipients) {
-    assertNoCrlf("to", rcpt);
-  }
   if (message.replyTo !== undefined) {
     assertNoCrlf("replyTo", message.replyTo);
   }
@@ -487,7 +486,7 @@ export async function discoverJmapSession(
  * const config = await discoverJmapSession((u, i) => fetch(u, i), {
  *   sessionUrl: "https://mail.example.com/.well-known/jmap",
  *   token: process.env.JMAP_TOKEN!,
- *   from: "no-reply@app.com",
+ *   from: "no-reply@example.org",
  * });
  * const send = createJmapSender(config, (u, i) => fetch(u, i));
  * const { messageId } = await send({ to, subject, html });

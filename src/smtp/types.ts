@@ -45,17 +45,17 @@ export interface SmtpMessage {
   /** The recipient address (one address or a comma-separated list). */
   to: string;
   /** The sender address; falls back to {@link SmtpConfig.from} when omitted. */
-  from?: string;
+  from?: string | undefined;
   /** The message subject line. */
-  subject?: string;
+  subject?: string | undefined;
   /** The plain-text body. At least one of `text`/`html` should be set. */
-  text?: string;
+  text?: string | undefined;
   /** The HTML body. At least one of `text`/`html` should be set. */
-  html?: string;
+  html?: string | undefined;
   /** Optional `Reply-To` address. */
-  replyTo?: string;
+  replyTo?: string | undefined;
   /** Optional extra SMTP headers (host-supplied, opaque to the adapter). */
-  headers?: Record<string, string>;
+  headers?: Record<string, string> | undefined;
 }
 
 /**

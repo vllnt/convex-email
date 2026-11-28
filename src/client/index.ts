@@ -139,7 +139,7 @@ interface RunMutationCtx {
  *     return { subject: value.subject };
  *   },
  * });
- * const { messageId } = await email.enqueue(ctx, id, "user@x.com", "no-reply@app.com", "jmap", {
+ * const { messageId } = await email.enqueue(ctx, id, "user@example.com", "no-reply@example.org", "jmap", {
  *   payload: { subject: "Hi" },
  *   idempotencyKey: `welcome:${userId}`,
  * });
