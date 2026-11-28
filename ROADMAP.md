@@ -50,7 +50,7 @@ JMAP server; `example/convex` `flushQueuedRouted` routes per `msg.transport`
 `0.1.0` (`./jmap` is in the `v0.1.0` exports).
 
 - [x] jmap-transport.1 Add pure `sendViaJmap(fetchFn, message, config)` — build the `Email/set` → `EmailSubmission/set` 2-call batch, parse `methodResponses` → `providerId` (the `EmailSubmission` id) or throw on a JMAP error; reject CRLF header injection; 100% covered via a fake `fetch` (mirror `src/smtp/send.ts`)
-- [x] jmap-transport.2 Add JMAP session discovery (host-supplied session URL, e.g. `/.well-known/jmap` → `apiUrl` + primary mail `accountId`, `Identity/get` identity matching `from` or the first, `Mailbox/get` Sent mailbox, else Drafts, else the first) or accept them via `JmapConfig`; resolve once per sender
+- [x] jmap-transport.2 Add JMAP session discovery (host-supplied session URL, e.g. `/.well-known/jmap` → `apiUrl` + primary mail `accountId`, `Identity/get` identity matching `from` or the first, `Mailbox/get` Sent mailbox, else Drafts, else the first) or accept them via `JmapConfig`; the host resolves once and binds the config to `createJmapSender`
 - [x] jmap-transport.3 Ship the `./jmap` subpath export — zero runtime deps, injected `fetch`, runs in a plain action (no `"use node"`); add the `package.json` exports entry, dist build, and `vitest` `coverage.include`
 - [x] jmap-transport.4 Route per-transport in the `example/convex` flush (`flushQueuedRouted`: `smtp` vs `jmap` by `msg.transport`) and exercise the JMAP path against the component runtime with a fake `fetch`
 - [x] jmap-transport.5 Docs sync — README Transports (generic JMAP: any JMAP server, plain-action note), `docs/API.md` JMAP section, AGENTS.md Key design decision, `llms.txt`
@@ -60,7 +60,7 @@ JMAP server; `example/convex` `flushQueuedRouted` routes per `msg.transport`
 **Goal:** Tighten input validation and types before the next stable release; see
 `CHANGELOG.md` `[0.2.0]`.
 
-- [x] hardening-0.2.0.1 `enqueue`/`markSent` reject empty or oversized inputs (`INVALID_ARGUMENT`) and a bad `maxAttempts` (`INVALID_MAX_ATTEMPTS`) — **breaking**
+- [x] hardening-0.2.0.1 `enqueue` rejects empty or oversized inputs and `markSent` an oversized `providerId` (`INVALID_ARGUMENT`); `enqueue` rejects a bad `maxAttempts` (`INVALID_MAX_ATTEMPTS`) — **breaking**
 - [x] hardening-0.2.0.2 JMAP senders reject CR or LF anywhere in `to`
 - [x] hardening-0.2.0.3 `engines.node` `>=20`; `nodemailer` peer `^8.0.4 || ^9.0.0 || ^10.0.0`
 - [x] hardening-0.2.0.4 `exactOptionalPropertyTypes`-safe views, mail options and message types
