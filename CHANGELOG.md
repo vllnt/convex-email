@@ -24,8 +24,8 @@ All notable changes to this project are documented here. The format is based on
   `maxAttempts` of 1 or more.
 - `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap` and `createJmapSender` senders now
   reject CR or LF anywhere in `to`, as the docs and the SMTP helpers already did. Before, a
-  line break next to a comma or at the end of `to` was trimmed away and the message was sent.
-  What to do: remove line breaks from `to`; a failed send throws
+  line break at the start or end of `to`, or next to a comma, was trimmed away and the message
+  was sent. What to do: remove line breaks from `to`; a failed send throws
   ``jmap message: `to` must not contain CR or LF``.
 - `engines.node` is now `>=20` (was `>=18`): convex 1.45 and nodemailer 10 already need
   Node.js 20. What to do: run on Node.js 20 or later (22 for convex 1.49 and later).
@@ -41,8 +41,6 @@ All notable changes to this project are documented here. The format is based on
   common tasks, every error with its fix, limits, compatibility); `package.json`
   `description`, `keywords` and `homepage` (`https://oss.vllnt.com/packages/convex-email`)
   updated to match.
-- Releases are published only from CI with npm trusted publishing and provenance. Builds from
-  `main` are published under the `canary` dist-tag and never move `latest`.
 - Internal: CI, release, test, doc-contract and release-age tooling; development dependencies
   upgraded; example addresses use `example.com` and `example.org`.
 
@@ -140,5 +138,5 @@ All notable changes to this project are documented here. The format is based on
 
 - Treat Convex `_generated` output as CLI-owned, exclude it from formatting, and expose a
   dedicated codegen script.
-- Refresh all direct dependencies to their latest compatible releases .
+- Refresh all direct dependencies to their latest compatible releases.
 - Require `convex@^1.45.0` and update `convex-test` to `^0.0.56`.
