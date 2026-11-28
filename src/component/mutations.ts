@@ -1,8 +1,34 @@
 import { ConvexError, v } from "convex/values";
 import { api } from "./_generated/api.js";
 import { mutation } from "./_generated/server.js";
-import { DEFAULT_RETENTION_MS, MAX_PRUNE_BATCH } from "../shared.js";
+import {
+  DEFAULT_RETENTION_MS,
+  MAX_ADDRESS_LENGTH,
+  MAX_ERROR_LENGTH,
+  MAX_ID_LENGTH,
+  MAX_PRUNE_BATCH,
+} from "../shared.js";
 import { jsonValue } from "./validators.js";
+
+/** Throw `INVALID_ARGUMENT` when `value` is longer than `max` UTF-16 code units. */
+function assertMaxLength(name: string, value: string | undefined, max: number) {
+  if (value !== undefined && value.length > max) {
+    throw new ConvexError({
+      code: "INVALID_ARGUMENT",
+      message: `${name} must be at most ${max} UTF-16 code units`,
+    });
+  }
+}
+
+/** Cut `error` to `MAX_ERROR_LENGTH` code units without splitting a surrogate pair. */
+function truncateError(error: string): string {
+  if (error.length <= MAX_ERROR_LENGTH) {
+    return error;
+  }
+  const last = error.charCodeAt(MAX_ERROR_LENGTH - 1);
+  const highSurrogate = last >= 0xd800 && last <= 0xdbff;
+  return error.slice(0, highSurrogate ? MAX_ERROR_LENGTH - 1 : MAX_ERROR_LENGTH);
+}
 
 /**
  * Enqueue an outbound message and return its id immediately — the durable queue
@@ -22,7 +48,11 @@ import { jsonValue } from "./validators.js";
  * can never produce a duplicate send.
  *
  * @throws `ConvexError({ code: "INVALID_ARGUMENT" })` when `messageId`, `to`,
- *   `from`, `transport`, or a supplied `idempotencyKey` is an empty string.
+ *   `from`, `transport`, or a supplied `idempotencyKey` is an empty string; when
+ *   `messageId`, `transport`, `idempotencyKey` or `subjectRef` is longer than
+ *   `MAX_ID_LENGTH` (512); or when `to` or `from` is longer than
+ *   `MAX_ADDRESS_LENGTH` (4096). Lengths are UTF-16 code units, as JavaScript
+ *   `length` counts them.
  * @throws `ConvexError({ code: "INVALID_MAX_ATTEMPTS" })` when `maxAttempts` is
  *   not a positive integer.
  */
@@ -39,21 +69,23 @@ export const enqueue = mutation({
   },
   returns: v.object({ messageId: v.string(), deduplicated: v.boolean() }),
   handler: async (ctx, args) => {
-    const fields: Array<[string, string | undefined]> = [
-      ["messageId", args.messageId],
-      ["to", args.to],
-      ["from", args.from],
-      ["transport", args.transport],
-      ["idempotencyKey", args.idempotencyKey],
+    const fields: Array<[string, string | undefined, number]> = [
+      ["messageId", args.messageId, MAX_ID_LENGTH],
+      ["to", args.to, MAX_ADDRESS_LENGTH],
+      ["from", args.from, MAX_ADDRESS_LENGTH],
+      ["transport", args.transport, MAX_ID_LENGTH],
+      ["idempotencyKey", args.idempotencyKey, MAX_ID_LENGTH],
     ];
-    for (const [name, value] of fields) {
+    for (const [name, value, max] of fields) {
       if (value === "") {
         throw new ConvexError({
           code: "INVALID_ARGUMENT",
           message: `${name} must not be empty`,
         });
       }
+      assertMaxLength(name, value, max);
     }
+    assertMaxLength("subjectRef", args.subjectRef, MAX_ID_LENGTH);
     if (!Number.isInteger(args.maxAttempts) || args.maxAttempts < 1) {
       throw new ConvexError({
         code: "INVALID_MAX_ATTEMPTS",
@@ -160,6 +192,9 @@ export const markSending = mutation({
  * Any other terminal state (`failed`) is rejected — a `failed` message is final.
  *
  * @throws `ConvexError({ code: "NOT_FOUND" })` when no message has `messageId`.
+ * @throws `ConvexError({ code: "INVALID_ARGUMENT" })` when `providerId` is longer
+ *   than `MAX_ID_LENGTH` (512 UTF-16 code units) and the message is not yet
+ *   `sent` (a replay on a `sent` message stays a no-op).
  * @throws `ConvexError({ code: "TERMINAL_STATE" })` when the message is already
  *   `failed` (a final state may not be transitioned out of).
  */
@@ -180,6 +215,7 @@ export const markSent = mutation({
     if (msg.status === "sent") {
       return null;
     }
+    assertMaxLength("providerId", args.providerId, MAX_ID_LENGTH);
     if (msg.status === "failed") {
       throw new ConvexError({
         code: "TERMINAL_STATE",
@@ -198,7 +234,9 @@ export const markSent = mutation({
 });
 
 /**
- * Record a failed send attempt, recording the host-supplied `error`. The outcome
+ * Record a failed send attempt, recording the host-supplied `error` (cut to
+ * `MAX_ERROR_LENGTH`, 2048 UTF-16 code units, without splitting a surrogate
+ * pair, so a long provider error never leaves a message stuck). The outcome
  * depends on the retry budget: if `attempts < maxAttempts` the message returns to
  * `queued` for another attempt (`retried: true`); once attempts are exhausted it
  * lands in terminal `failed` (`retried: false`). The host's backoff scheduler
@@ -234,7 +272,7 @@ export const markFailed = mutation({
     const status = retried ? ("queued" as const) : ("failed" as const);
     await ctx.db.patch("messages", msg._id, {
       status,
-      error: args.error,
+      error: args.error === undefined ? undefined : truncateError(args.error),
       updatedAt: Date.now(),
     });
     return { status, retried };

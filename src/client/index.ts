@@ -203,7 +203,9 @@ export class Email<TPayload = unknown> {
    * data validated against `payloadValidator` before storage. When
    * `opts.idempotencyKey` matches an existing message the existing id is returned
    * (`deduplicated: true`) and no new row is inserted. The message starts
-   * `queued`.
+   * `queued`. Rejects (`INVALID_ARGUMENT`) a `messageId`, `transport`,
+   * `idempotencyKey` or `subjectRef` over 512 and a `to` or `from` over 4096
+   * UTF-16 code units, as JavaScript `length` counts them.
    */
   enqueue(
     ctx: RunMutationCtx,
@@ -241,7 +243,8 @@ export class Email<TPayload = unknown> {
   /**
    * Record a successful send — the message moves to terminal `sent`, recording
    * the transport's `opts.providerId`. Idempotent against a replayed callback.
-   * Rejects a missing id and an already-`failed` message.
+   * Rejects a missing id, an already-`failed` message, and a `providerId` over
+   * 512 UTF-16 code units (`INVALID_ARGUMENT`) unless the message is already `sent`.
    */
   markSent(
     ctx: RunMutationCtx,
@@ -255,7 +258,8 @@ export class Email<TPayload = unknown> {
   }
 
   /**
-   * Record a failed send attempt, recording `opts.error`. The message returns to
+   * Record a failed send attempt, recording `opts.error` (cut to 2048 UTF-16 code
+   * units without splitting a surrogate pair). The message returns to
    * `queued` for another attempt while attempts remain, or lands in terminal
    * `failed` once exhausted (see the returned `retried` flag). Rejects a missing
    * id and an already-terminal message.

@@ -449,6 +449,7 @@ validation before the component runs. Full table:
 | Code                   | Message                                                                                           | Cause                                                                                    | Fix                                                                                       |
 | ---------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `INVALID_ARGUMENT`     | `<field> must not be empty`                                                                       | `enqueue` got `""` for `messageId`, `to`, `from`, `transport` or `idempotencyKey`        | Pass a non-empty string, or omit `idempotencyKey`                                         |
+| `INVALID_ARGUMENT`     | `<field> must be at most <max> UTF-16 code units`                                                 | `enqueue` got a `messageId`, `transport`, `idempotencyKey` or `subjectRef` over 512, or a `to`/`from` over 4096; `markSent` got a `providerId` over 512 | Check or shorten the value before the call; split a long recipient list into several messages |
 | `INVALID_MAX_ATTEMPTS` | `maxAttempts must be a positive integer`                                                          | `enqueue` got a `maxAttempts` (per call or client default) below 1 or not an integer    | Pass an integer of 1 or more, or omit it (default 5)                                      |
 | `DUPLICATE_MESSAGE`    | `message "<messageId>" already exists`                                                            | `enqueue` reused a `messageId` and no `idempotencyKey` matched                           | Use a new `messageId`, or pass the same `idempotencyKey` to get the existing message back |
 | `NOT_FOUND`            | `message "<messageId>" not found`                                                                 | `markSending`, `markSent` or `markFailed` got an unknown id (or one already pruned)      | Use the `messageId` returned by `enqueue`                                                 |
@@ -526,6 +527,12 @@ longer matches.
 - `to`, `from` and `transport` are stored as given. The component does not
   check addresses; the JMAP and SMTP helpers only reject empty values and line
   breaks.
+- Length limits, counted in UTF-16 code units, as JavaScript `length` counts
+  them (an emoji counts 2): `messageId`, `transport`, `idempotencyKey`,
+  `subjectRef` and `providerId` at most 512; `to` and `from` at most 4096.
+  A longer value throws `INVALID_ARGUMENT`. `markFailed` cuts an `error` longer
+  than 2048 to 2048 (never splitting an emoji) instead of throwing. Rows stored
+  by 0.1.0 with longer values stay readable and still transition.
 - The payload is stored in the component's table and returned by `get`. Do not
   put secrets in it.
 - `buildEmailCreate` and `buildSubmitRequest` return objects with a

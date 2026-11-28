@@ -1,13 +1,22 @@
 import { convexTest } from "convex-test";
-import { ConvexError } from "convex/values";
+import type { FunctionReference } from "convex/server";
+import { ConvexError, v, type Infer } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, components } from "./_generated/api";
 import schema from "./schema";
 import { Email } from "../../src/client";
 import { register } from "../../src/test";
 import crons, { PRUNE_BATCH, PRUNE_INTERVAL } from "../../src/component/crons";
+import componentSchema from "../../src/component/schema";
+import { internalMutation } from "../../src/component/_generated/server";
+import {
+  MAX_ADDRESS_LENGTH,
+  MAX_ERROR_LENGTH,
+  MAX_ID_LENGTH,
+} from "../../src/shared";
 
 const modules = import.meta.glob("./**/*.ts");
+const componentModules = import.meta.glob("../../src/component/**/*.ts");
 
 function setup() {
   const t = convexTest(schema, modules);
@@ -1122,5 +1131,201 @@ describe("email — error shape (ConvexError data)", () => {
     expect(
       await convexErrorData(t.mutation(api.example.prune, { before: Number.NaN })),
     ).toEqual({ code: "INVALID_BEFORE", message: "before must be finite" });
+  });
+});
+
+describe("email — input length caps (UTF-16 code units)", () => {
+  const capped = [
+    ["messageId", MAX_ID_LENGTH],
+    ["transport", MAX_ID_LENGTH],
+    ["idempotencyKey", MAX_ID_LENGTH],
+    ["subjectRef", MAX_ID_LENGTH],
+    ["to", MAX_ADDRESS_LENGTH],
+    ["from", MAX_ADDRESS_LENGTH],
+  ] as const;
+
+  test.each(capped)("enqueue accepts %s at %d and rejects one more", async (field, max) => {
+    const t = setup();
+    const atLimit = { messageId: "m_cap", ...BASE, [field]: "a".repeat(max) };
+    await t.mutation(api.example.enqueue, atLimit);
+    const stored = await t.query(api.example.get, { messageId: atLimit.messageId });
+    expect(stored?.[field]).toBe("a".repeat(max));
+
+    const over = { messageId: "m_over", ...BASE, [field]: "b".repeat(max + 1) };
+    expect(await convexErrorData(t.mutation(api.example.enqueue, over))).toEqual({
+      code: "INVALID_ARGUMENT",
+      message: `${field} must be at most ${String(max)} UTF-16 code units`,
+    });
+    expect(await t.query(api.example.get, { messageId: over.messageId })).toBeNull();
+  });
+
+  test("length counts UTF-16 code units: 256 emoji (512 units) pass, 513 units fail", async () => {
+    const t = setup();
+    const emoji = "\u{1F600}".repeat(MAX_ID_LENGTH / 2);
+    expect(emoji.length).toBe(MAX_ID_LENGTH);
+    expect([...emoji]).toHaveLength(MAX_ID_LENGTH / 2);
+    expect(new TextEncoder().encode(emoji).length).toBe(MAX_ID_LENGTH * 2);
+    await t.mutation(api.example.enqueue, { messageId: emoji, ...BASE });
+    expect((await t.query(api.example.get, { messageId: emoji }))?.messageId).toBe(emoji);
+
+    const oneMore = `a${emoji}`;
+    expect(oneMore.length).toBe(MAX_ID_LENGTH + 1);
+    expect(await convexErrorData(t.mutation(api.example.enqueue, { messageId: oneMore, ...BASE }))).toEqual({
+      code: "INVALID_ARGUMENT",
+      message: `messageId must be at most ${String(MAX_ID_LENGTH)} UTF-16 code units`,
+    });
+  });
+
+  test("markSent accepts providerId at 512, rejects 513, and a replay on sent stays a no-op", async () => {
+    const t = setup();
+    await t.mutation(api.example.enqueue, { messageId: "m_over", ...BASE });
+    await t.mutation(api.example.markSending, { messageId: "m_over" });
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.markSent, {
+          messageId: "m_over",
+          providerId: "p".repeat(MAX_ID_LENGTH + 1),
+        }),
+      ),
+    ).toEqual({
+      code: "INVALID_ARGUMENT",
+      message: `providerId must be at most ${String(MAX_ID_LENGTH)} UTF-16 code units`,
+    });
+    expect((await t.query(api.example.get, { messageId: "m_over" }))?.status).toBe("sending");
+
+    const atLimit = "q".repeat(MAX_ID_LENGTH);
+    await t.mutation(api.example.markSent, { messageId: "m_over", providerId: atLimit });
+    await t.mutation(api.example.markSent, {
+      messageId: "m_over",
+      providerId: "r".repeat(MAX_ID_LENGTH + 1),
+    });
+    const sent = await t.query(api.example.get, { messageId: "m_over" });
+    expect(sent?.status).toBe("sent");
+    expect(sent?.providerId).toBe(atLimit);
+  });
+
+  async function failWith(error: string): Promise<string | undefined> {
+    const t = setup();
+    await t.mutation(api.example.enqueue, { messageId: "m_err", ...BASE });
+    await t.mutation(api.example.markSending, { messageId: "m_err" });
+    expect(await t.mutation(api.example.markFailed, { messageId: "m_err", error })).toEqual({
+      status: "queued",
+      retried: true,
+    });
+    return (await t.query(api.example.get, { messageId: "m_err" }))?.error;
+  }
+
+  test("markFailed stores an error of exactly 2048 units unchanged", async () => {
+    const error = "e".repeat(MAX_ERROR_LENGTH);
+    expect(await failWith(error)).toBe(error);
+  });
+
+  test("markFailed truncates an error of 2049 units to 2048", async () => {
+    expect(await failWith("e".repeat(MAX_ERROR_LENGTH + 1))).toBe("e".repeat(MAX_ERROR_LENGTH));
+  });
+
+  test("markFailed never splits a surrogate pair at the 2048 boundary", async () => {
+    const prefix = "a".repeat(MAX_ERROR_LENGTH - 1);
+    expect(await failWith(`${prefix}\u{1F600}tail`)).toBe(prefix);
+  });
+
+  test("markFailed keeps a surrogate pair that ends exactly at 2048", async () => {
+    const kept = `${"a".repeat(MAX_ERROR_LENGTH - 2)}\u{1F600}`;
+    expect(await failWith(`${kept}tail`)).toBe(kept);
+  });
+});
+
+const legacyRow = componentSchema.tables.messages.validator;
+const insertLegacyRow = internalMutation({
+  args: { row: legacyRow },
+  returns: v.null(),
+  handler: async (ctx, { row }) => {
+    await ctx.db.insert("messages", row);
+    return null;
+  },
+});
+
+interface LegacySeed {
+  legacySeed: {
+    insert: FunctionReference<"mutation", "internal", { row: Infer<typeof legacyRow> }, null>;
+  };
+}
+
+describe("email — rows stored by 0.1.0 with over-limit values", () => {
+  test("stay readable and still transition; the old idempotencyKey no longer dedups", async () => {
+    const t = convexTest(schema, modules);
+    const seed = t.registerComponent<LegacySeed>("email", componentSchema, {
+      ...componentModules,
+      "../../src/component/legacySeed.ts": () => Promise.resolve({ insert: insertLegacyRow }),
+    });
+    const longId = "i".repeat(MAX_ID_LENGTH + 1);
+    const longAddress = `${"a".repeat(MAX_ADDRESS_LENGTH)}@example.com`;
+    const longError = "e".repeat(MAX_ERROR_LENGTH + 100);
+    const row = {
+      to: longAddress,
+      from: longAddress,
+      transport: longId,
+      attempts: 0,
+      maxAttempts: 3,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    await t.mutation(seed.legacySeed.insert, {
+      row: {
+        ...row,
+        messageId: longId,
+        status: "queued",
+        subjectRef: longId,
+        idempotencyKey: longId,
+        error: longError,
+      },
+    });
+    await t.mutation(seed.legacySeed.insert, {
+      row: { ...row, messageId: "legacy_sent", status: "sent", providerId: longId, attempts: 1 },
+    });
+
+    const read = await t.query(api.example.get, { messageId: longId });
+    expect(read).toMatchObject({
+      messageId: longId,
+      to: longAddress,
+      from: longAddress,
+      transport: longId,
+      subjectRef: longId,
+      idempotencyKey: longId,
+      error: longError,
+      status: "queued",
+    });
+    const listed = await t.query(api.example.listByStatus, {
+      status: "queued",
+      paginationOpts: { numItems: 10, cursor: null },
+    });
+    expect(listed.page.map((m) => m.messageId)).toEqual([longId]);
+
+    expect(await t.mutation(api.example.markSending, { messageId: longId })).toEqual({ attempts: 1 });
+    expect(await t.mutation(api.example.markFailed, { messageId: longId, error: longError })).toEqual({
+      status: "queued",
+      retried: true,
+    });
+    const failed = await t.query(api.example.get, { messageId: longId });
+    expect(failed?.error).toBe(longError.slice(0, MAX_ERROR_LENGTH));
+    expect(failed?.to).toBe(longAddress);
+
+    await t.mutation(api.example.markSending, { messageId: longId });
+    await t.mutation(api.example.markSent, { messageId: longId, providerId: "p1" });
+    const sent = await t.query(api.example.get, { messageId: longId });
+    expect(sent).toMatchObject({ status: "sent", providerId: "p1", to: longAddress, transport: longId });
+    expect(sent?.error).toBeUndefined();
+
+    await t.mutation(api.example.markSent, { messageId: "legacy_sent", providerId: "p2" });
+    expect((await t.query(api.example.get, { messageId: "legacy_sent" }))?.providerId).toBe(longId);
+
+    expect(
+      await convexErrorData(
+        t.mutation(api.example.enqueue, { messageId: "m_new", ...BASE, idempotencyKey: longId }),
+      ),
+    ).toEqual({
+      code: "INVALID_ARGUMENT",
+      message: `idempotencyKey must be at most ${String(MAX_ID_LENGTH)} UTF-16 code units`,
+    });
   });
 });

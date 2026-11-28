@@ -18,7 +18,10 @@ never sends email and never reads auth. Your action claims a message, sends it
 with `createJmapSender` (`./jmap`, plain `fetch`, default runtime) or
 `createSmtpSender` (`./smtp`, needs `nodemailer` and `"use node"`), then calls
 `markSent` or `markFailed`, and schedules retries itself. An `idempotencyKey`
-returns the existing message (`deduplicated: true`). Errors are `ConvexError`s
+returns the existing message (`deduplicated: true`). Length limits in UTF-16
+code units (JavaScript `length`): ids (`messageId`, `transport`,
+`idempotencyKey`, `subjectRef`, `providerId`) 512, `to`/`from` 4096, else
+`INVALID_ARGUMENT`; `markFailed` truncates `error` to 2048. Errors are `ConvexError`s
 with `data.code` `INVALID_ARGUMENT`, `INVALID_MAX_ATTEMPTS`,
 `DUPLICATE_MESSAGE`, `NOT_FOUND`, `TERMINAL_STATE`, `INVALID_TRANSITION`,
 `INVALID_BATCH` or `INVALID_BEFORE`. A daily cron deletes `sent`/`failed`

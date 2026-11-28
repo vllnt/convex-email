@@ -40,3 +40,15 @@ export const DEFAULT_RETENTION_MS = 2_592_000_000;
 /** Default page size for a `prune` pass before the sweep self-reschedules. */
 export const DEFAULT_PRUNE_BATCH = 200;
 export const MAX_PRUNE_BATCH = 500;
+
+/**
+ * Input length caps, counted in UTF-16 code units as JavaScript `length` counts
+ * them (an astral character such as an emoji counts 2). `enqueue` rejects a
+ * longer `messageId`, `transport`, `idempotencyKey` or `subjectRef`
+ * (`MAX_ID_LENGTH`) and a longer `to` or `from` (`MAX_ADDRESS_LENGTH`);
+ * `markSent` rejects a longer `providerId` (`MAX_ID_LENGTH`). `markFailed`
+ * truncates a longer `error` to `MAX_ERROR_LENGTH` instead of rejecting it.
+ */
+export const MAX_ID_LENGTH = 512;
+export const MAX_ADDRESS_LENGTH = 4096;
+export const MAX_ERROR_LENGTH = 2048;
