@@ -42,7 +42,8 @@ All notable changes to this project are documented here. The format is based on
   `description`, `keywords` and `homepage` (`https://oss.vllnt.com/packages/convex-email`)
   updated to match.
 - Internal: CI, release, test, doc-contract and release-age tooling; development dependencies
-  upgraded; example addresses use `example.com` and `example.org`.
+  upgraded; example addresses use `example.com` and `example.org`; no update bot; pnpm via
+  Corepack in CI; publish gates and package-test type-checks run in parallel.
 
 ### Fixed
 
