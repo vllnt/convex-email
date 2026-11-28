@@ -1,9 +1,9 @@
 # @vllnt/convex-email
 
-![Email Queue — @vllnt/convex-email](https://raw.githubusercontent.com/vllnt/convex-email/main/.github/assets/thumbnail.png)
-
 TypeScript Convex component for outbound transactional email: durable send
 queue, retry budget, idempotent enqueue, delivery status, SMTP and JMAP senders.
+
+![Email Queue — @vllnt/convex-email](https://raw.githubusercontent.com/vllnt/convex-email/main/.github/assets/thumbnail.png)
 
 ## For coding agents
 
