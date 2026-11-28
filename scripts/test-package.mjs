@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 
@@ -64,26 +64,71 @@ const temporary = mkdtempSync(join(tmpdir(), "convex-email-consumer-"));
 const run = (command, arguments_, cwd = temporary) =>
   execFileSync(command, arguments_, { cwd, stdio: "inherit" });
 /**
- * @param {string[]} files @param {string} module @param {string} types
+ * The type-checks and the README test below are independent of each other, so
+ * they are queued here and run a few at a time once every file is written.
+ * @type {{ label: string, arguments_: string[] }[]}
+ */
+const checks = [];
+/**
+ * @param {string} label @param {string[]} files @param {string} module @param {string} types
  * @param {string[]} [flags] extra compiler flags
  */
-const compile = (files, module, types, flags = []) =>
-  run("npx", [
-    "--no-install",
-    "tsc",
-    "--noEmit",
-    "--strict",
-    ...flags,
-    "--module",
-    module,
-    "--moduleResolution",
-    module === "NodeNext" ? "NodeNext" : "Bundler",
-    "--target",
-    "ES2022",
-    "--types",
-    types,
-    ...files,
-  ]);
+const compile = (label, files, module, types, flags = []) =>
+  checks.push({
+    label,
+    arguments_: [
+      "--no-install",
+      "tsc",
+      "--noEmit",
+      "--strict",
+      ...flags,
+      "--module",
+      module,
+      "--moduleResolution",
+      module === "NodeNext" ? "NodeNext" : "Bundler",
+      "--target",
+      "ES2022",
+      "--types",
+      types,
+      ...files,
+    ],
+  });
+
+/**
+ * Run every queued check with `npx`, at most 4 at once (2 vCPUs or fewer: one per
+ * CPU). Each check's output is shown only when it fails; every failure is reported.
+ */
+const runChecks = async () => {
+  const limit = Math.min(4, availableParallelism());
+  const failed = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < checks.length) {
+      const { label, arguments_ } = checks[next];
+      next += 1;
+      const output = await new Promise((resolve) => {
+        execFile(
+          "npx",
+          arguments_,
+          { cwd: temporary, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+          (error, stdout, stderr) =>
+            resolve(
+              error === null ? undefined : `${stdout}${stderr}${error.message}`,
+            ),
+        );
+      });
+      if (output === undefined) console.log(`OK    ${label}`);
+      else failed.push(`FAIL  ${label}\n${output}`);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
+  for (const failure of failed) console.error(failure);
+  if (failed.length > 0) {
+    throw new Error(
+      `${String(failed.length)} of ${String(checks.length)} package checks failed`,
+    );
+  }
+};
 
 try {
   run("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", temporary], root);
@@ -165,14 +210,25 @@ test("a failing send is retried and ends failed after maxAttempts", async () => 
 `,
   );
   const readmeFiles = [...hostFiles, failurePath];
-  compile(readmeFiles, "ESNext", "vite/client,node");
+  compile(
+    "README examples type-check against the installed dist",
+    readmeFiles,
+    "ESNext",
+    "vite/client,node",
+  );
   // Hosts with exactOptionalPropertyTypes must be able to copy the examples too.
-  compile(readmeFiles, "ESNext", "vite/client,node", [
-    "--exactOptionalPropertyTypes",
-  ]);
-  console.log("OK    README examples type-check against the installed dist");
+  compile(
+    "README examples type-check under exactOptionalPropertyTypes",
+    readmeFiles,
+    "ESNext",
+    "vite/client,node",
+    ["--exactOptionalPropertyTypes"],
+  );
   // The README's own vitest.config.mts runs its test example and the failure path.
-  run("npx", ["--no-install", "vitest", "run"]);
+  checks.push({
+    label: "README test example and failure path pass",
+    arguments_: ["--no-install", "vitest", "run"],
+  });
 
   // Every typed entry point resolves for a NodeNext consumer too.
   writeFileSync(
@@ -193,7 +249,7 @@ const bare: BareComponentApi = component;
 void client; void bare; void createJmapSender; void createSmtpSender;
 `,
   );
-  compile(["consumer.ts"], "NodeNext", "node");
+  compile("typed entry points resolve for NodeNext", ["consumer.ts"], "NodeNext", "node");
   // The shipped test helper is TypeScript source: it must compile for both resolutions.
   writeFileSync(
     join(temporary, "registration.ts"),
@@ -206,8 +262,8 @@ const host = defineSchema({ unrelated: defineTable({ label: v.string() }) });
 register(convexTest(host, {}), "custom");
 `,
   );
-  compile(["registration.ts"], "ESNext", "vite/client,node");
-  compile(["registration.ts"], "NodeNext", "node");
+  compile("test helper compiles for Bundler", ["registration.ts"], "ESNext", "vite/client,node");
+  compile("test helper compiles for NodeNext", ["registration.ts"], "NodeNext", "node");
   // A strict host (exactOptionalPropertyTypes) returns client views straight from a
   // query whose `returns` validator declares the optional fields as v.optional(...).
   writeFileSync(
@@ -279,9 +335,9 @@ export const previewMail = action({
 `,
   );
   const exact = ["--exactOptionalPropertyTypes"];
-  compile(["strict-host.ts"], "ESNext", "node", exact);
-  compile(["strict-host.ts"], "NodeNext", "node", exact);
-  console.log("OK    strict host under exactOptionalPropertyTypes");
+  compile("strict host under exactOptionalPropertyTypes (Bundler)", ["strict-host.ts"], "ESNext", "node", exact);
+  compile("strict host under exactOptionalPropertyTypes (NodeNext)", ["strict-host.ts"], "NodeNext", "node", exact);
+  await runChecks();
   console.log("OK    package test: docs contract, README examples, typed entry points");
 } finally {
   rmSync(temporary, { force: true, recursive: true });
