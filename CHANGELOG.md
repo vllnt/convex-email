@@ -44,7 +44,7 @@ All notable changes to this project are documented here. The format is based on
 - Releases are published only from CI with npm trusted publishing and provenance. Builds from
   `main` are published under the `canary` dist-tag and never move `latest`.
 - Internal: CI, release, test, doc-contract and release-age tooling; development dependencies
-  upgraded; example addresses use `example.com`.
+  upgraded; example addresses use `example.com` and `example.org`.
 
 ### Fixed
 
