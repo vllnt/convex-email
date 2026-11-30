@@ -271,6 +271,7 @@ The JMAP and SMTP helpers throw a plain `Error`:
 | ``jmap message: `to` must be a non-empty string``                           | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: `to` must contain at least one address``                    | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: `from` is required (pass `message.from` or `config.from`)`` | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
+| ``jmap message: `from` must contain an address``                            | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: one of `text` or `html` is required``                       | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: `<field>` must not contain CR or LF``                       | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | `jmap: request failed (HTTP <status>)`                                      | `sendViaJmap`, `discoverJmapSession`                            |
@@ -340,8 +341,9 @@ discoverJmapSession(fetchFn: JmapFetch, opts: JmapDiscoverOptions): Promise<Jmap
 
 GETs `opts.sessionUrl` for the `apiUrl` and the primary
 `urn:ietf:params:jmap:mail` account, then calls `Identity/get` and
-`Mailbox/get`. The identity is the one whose email matches `opts.from`
-(case-insensitive), else the first. The mailbox is the one with role `sent`,
+`Mailbox/get`. The identity is the one whose email matches the address in
+`opts.from` (case-insensitive; for `Name <address>`, the part in angle
+brackets), else the first. The mailbox is the one with role `sent`,
 else `drafts`, else the first. The result's `from` is `opts.from`, else the
 identity's email. Three HTTP requests; run it once and keep the result.
 
@@ -364,7 +366,12 @@ buildEmailCreate(message: JmapMessage, config: Pick<JmapConfig, "from" | "mailbo
 ```
 
 The `Email/set` create object and the submission envelope. `from` is
-`message.from`, else `config.from`. `to` is split on commas. With both `text`
+`message.from`, else `config.from`. `from`, `to` and `replyTo` accept bare
+addresses and `Name <address>` entries, comma-separated, as the SMTP adapter
+does: each becomes a JMAP `EmailAddress` (`{ name, email }`), and the envelope
+uses only the bare addresses. A comma inside a quoted name, or in an unquoted
+name right before `<address>` (`Doe, Jane <jane@example.com>`), stays part of
+the name. With both `text`
 and `html` the body is `multipart/alternative`. Each header becomes a
 `header:<Name>:asText` property. The email is filed in `config.mailboxId` with
 the `$seen` keyword. Throws on CR or LF anywhere in `to`, `from`, `replyTo`,
@@ -393,7 +400,8 @@ parseSubmitResponse(json: unknown): JmapSendResult
 
 Throws on a malformed body, an `error` method response, a missing call or a
 `notCreated` entry; otherwise returns the created `Email` id and
-`EmailSubmission` id.
+`EmailSubmission` id. If the server lists the submission as created but gives no
+id, `messageId` is the `Email` id, so the sent message is not retried.
 
 ### `JmapConfig`
 
@@ -412,7 +420,7 @@ interface JmapConfig {
 
 ```ts
 interface JmapMessage {
-  to: string; // one address or a comma-separated list
+  to: string; // one address or a comma-separated list; "Name <address>" works
   from?: string | undefined; // else JmapConfig.from
   subject?: string | undefined;
   text?: string | undefined; // one of text or html is required
@@ -430,7 +438,7 @@ absent, so `subject: message.payload?.subject` type-checks with
 
 ```ts
 interface JmapSendResult {
-  messageId: string; // EmailSubmission id; store as providerId
+  messageId: string; // EmailSubmission id (Email id if the server gave none); store as providerId
   emailId: string; // created Email id
 }
 ```

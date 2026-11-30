@@ -39,12 +39,76 @@ function assertNoCrlf(label: string, value: string): void {
   }
 }
 
-/** Split a comma-separated address list into trimmed, non-empty addresses. */
-function splitAddresses(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((a) => a.trim())
-    .filter((a) => a.length > 0);
+/** A JMAP `EmailAddress` (RFC 8621): an optional display name and a bare address. */
+interface EmailAddress {
+  name?: string;
+  email: string;
+}
+
+/** Split on commas that are outside double quotes and `<...>`. */
+function splitOnCommas(raw: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quoted = false;
+  let angled = false;
+  for (let i = 0; i < raw.length; i++) {
+    const char = raw.charAt(i);
+    if (quoted && char === "\\") {
+      current += char + raw.charAt(i + 1);
+      i++;
+      continue;
+    }
+    if (char === '"') {
+      quoted = !quoted;
+    } else if (!quoted && (char === "<" || char === ">")) {
+      angled = char === "<";
+    } else if (char === "," && !quoted && !angled) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts.map((part) => part.trim()).filter((part) => part.length > 0);
+}
+
+/** Strip the surrounding quotes and backslash escapes from a display name. */
+function unquoteName(name: string): string {
+  const trimmed = name.trim();
+  return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+    ? trimmed.slice(1, -1).replace(/\\(.)/g, "$1")
+    : trimmed;
+}
+
+/**
+ * Parse an address list the way the SMTP adapter (nodemailer) reads it: bare
+ * addresses and `Name <address>` entries, comma-separated. A comma inside a
+ * quoted name, or in an unquoted name before `<address>` (`Doe, Jane <jane@x>`),
+ * stays part of the name. JMAP needs the bare address in `email` and the
+ * display name in `name`.
+ */
+function parseAddresses(raw: string): EmailAddress[] {
+  const addresses: EmailAddress[] = [];
+  let pendingName: string[] = [];
+  for (const part of splitOnCommas(raw)) {
+    const open = part.lastIndexOf("<");
+    if (open !== -1 && part.endsWith(">")) {
+      const name = unquoteName([...pendingName, part.slice(0, open)].join(", "));
+      const email = part.slice(open + 1, -1).trim();
+      addresses.push(name === "" ? { email } : { name, email });
+      pendingName = [];
+    } else if (!part.includes("@") && !part.startsWith('"')) {
+      // An unquoted name segment cut off by a comma: it belongs to the next `<address>`.
+      pendingName.push(part);
+    } else {
+      addresses.push({ email: part });
+    }
+  }
+  for (const leftover of pendingName) {
+    addresses.push({ email: leftover });
+  }
+  return addresses;
 }
 
 /**
@@ -111,11 +175,16 @@ export function buildEmailCreate(
     throw new Error("jmap message: one of `text` or `html` is required");
   }
   assertNoCrlf("to", message.to);
-  const recipients = splitAddresses(message.to);
+  const recipients = parseAddresses(message.to);
   if (recipients.length === 0) {
     throw new Error("jmap message: `to` must contain at least one address");
   }
   assertNoCrlf("from", from);
+  const sender = parseAddresses(from);
+  const mailFrom = sender[0];
+  if (mailFrom === undefined) {
+    throw new Error("jmap message: `from` must contain an address");
+  }
   if (message.replyTo !== undefined) {
     assertNoCrlf("replyTo", message.replyTo);
   }
@@ -153,11 +222,11 @@ export function buildEmailCreate(
   const email: Record<string, unknown> = {
     mailboxIds: { [config.mailboxId]: true },
     keywords: { $seen: true },
-    from: [{ email: from }],
-    to: recipients.map((email) => ({ email })),
+    from: sender,
+    to: recipients,
     ...(message.subject !== undefined ? { subject: message.subject } : {}),
     ...(message.replyTo !== undefined
-      ? { replyTo: [{ email: message.replyTo }] }
+      ? { replyTo: parseAddresses(message.replyTo) }
       : {}),
     ...body,
   };
@@ -172,8 +241,8 @@ export function buildEmailCreate(
   return {
     email,
     envelope: {
-      mailFrom: { email: from },
-      rcptTo: recipients.map((email) => ({ email })),
+      mailFrom: { email: mailFrom.email },
+      rcptTo: recipients.map(({ email }) => ({ email })),
     },
   };
 }
@@ -234,11 +303,14 @@ function describeSetError(value: unknown): string {
     : "unknown";
 }
 
-/** Read a created object's id from a `Foo/set` response, throwing on `notCreated`. */
+/** Read a created object's id from a `Foo/set` response, throwing on `notCreated`.
+ * With `fallbackId`, an entry listed under `created` without an id (the server
+ * reports the object created but omits its id) yields `fallbackId`. */
 function readCreatedId(
   args: Record<string, unknown>,
   createId: string,
   label: string,
+  fallbackId?: string,
 ): string {
   const notCreated = args.notCreated;
   if (isRecord(notCreated) && createId in notCreated) {
@@ -252,6 +324,9 @@ function readCreatedId(
     if (isRecord(entry) && typeof entry.id === "string") {
       return entry.id;
     }
+    if (isRecord(entry) && fallbackId !== undefined) {
+      return fallbackId;
+    }
   }
   throw new Error(`jmap: ${label} not created (no id in response)`);
 }
@@ -259,8 +334,9 @@ function readCreatedId(
 /**
  * Parse a JMAP send response into a {@link JmapSendResult}: reject method-level
  * errors and `notCreated` entries, then read the created `Email` id and the
- * `EmailSubmission` id. Throws on any failure (the host catches it and calls
- * `markFailed`). Pure.
+ * `EmailSubmission` id (the `Email` id when the server lists the submission as
+ * created but gives no id). Throws on any failure (the host catches it and
+ * calls `markFailed`). Pure.
  *
  * @param json - The parsed JMAP response body.
  * @returns The created email id and submission id (the latter as `messageId`).
@@ -281,7 +357,10 @@ export function parseSubmitResponse(json: unknown): JmapSendResult {
     throw new Error("jmap: response missing Email/set or EmailSubmission/set");
   }
   const emailId = readCreatedId(emailArgs, "draft", "Email");
-  const messageId = readCreatedId(subArgs, "sub", "EmailSubmission");
+  // The submission is reported created even without an id, so the message went
+  // out: fall back to the Email id (as `JmapSendResult.messageId` documents)
+  // rather than throw, which would mark it failed and send it again on retry.
+  const messageId = readCreatedId(subArgs, "sub", "EmailSubmission", emailId);
   return { messageId, emailId };
 }
 
@@ -352,7 +431,8 @@ async function jmapCall(
   return json.methodResponses;
 }
 
-/** Pick the sending identity (by `from`, else the first) from an `Identity/get` list. */
+/** Pick the sending identity (by `from`'s bare address, so `Name <address>`
+ * matches too, else the first) from an `Identity/get` list. */
 function pickIdentity(
   list: unknown[],
   from?: string,
@@ -367,7 +447,8 @@ function pickIdentity(
       valid.push({ id: item.id, email: item.email });
     }
   }
-  const lower = from?.toLowerCase();
+  const lower =
+    from !== undefined ? parseAddresses(from)[0]?.email.toLowerCase() : undefined;
   const matched =
     lower !== undefined
       ? valid.find((i) => i.email.toLowerCase() === lower)
