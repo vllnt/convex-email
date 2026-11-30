@@ -247,18 +247,18 @@ describe("buildEmailCreate", () => {
     expect(envelope.mailFrom).toEqual({ email: "f@x.test" });
   });
 
-  test("reads address lists the same way as the SMTP adapter (nodemailer), except names with no address", () => {
+  test("reads address lists the same way as the SMTP adapter (nodemailer), except stray names", () => {
     const inputs = [
       'Doe, Jane <jane@x.test>, "Roe, \\"Rick\\"" <rick@x.test>, <ann@x.test>, bob@x.test',
       "Doe, a@x.test, Jane <j@x.test>",
       "foo, a@x.test",
-      "a@x.test, Jane",
       '"Quoted", a@x.test',
       "a, b, Jane <j@x.test>",
     ];
     for (const to of inputs) {
-      // The one intended difference: nodemailer keeps a name with no address as
-      // `{ name, address: "" }` (and does not deliver to it); the JMAP sender drops it.
+      // The one intended difference: nodemailer keeps a stray name with no address as
+      // `{ name, address: "" }` (and does not deliver to it). The JMAP sender drops it
+      // when an address follows, and throws when none does (see the next test).
       const expected = addressparser(to, { flatten: true })
         .filter(({ address }) => address !== "")
         .map(({ name, address }) => (name === "" ? { email: address } : { name, email: address }));
@@ -268,11 +268,20 @@ describe("buildEmailCreate", () => {
     }
   });
 
-  test("drops a name with no address, quoted or not, wherever it stands", () => {
-    const rcpt = (to: string) => buildEmailCreate({ to, from: "f@x.test", text: "x" }, BUILD_CONFIG).envelope.rcptTo;
-    expect(rcpt("a@x.test, Jane")).toEqual([{ email: "a@x.test" }]);
-    expect(rcpt('"Quoted", a@x.test')).toEqual([{ email: "a@x.test" }]);
-    expect(() => rcpt("Jane")).toThrow(/at least one address/);
+  test("a name without an address at the end of a list throws instead of skipping a recipient", () => {
+    const build = (fields: { to?: string; from?: string; replyTo?: string }) =>
+      buildEmailCreate({ to: "t@x.test", from: "f@x.test", text: "x", ...fields }, BUILD_CONFIG);
+    expect(() => build({ to: "a@x.test, Jane" })).toThrow("jmap message: `to` ends with a name without an address");
+    expect(() => build({ to: 'a@x.test, "Quoted"' })).toThrow(/`to` ends with a name without an address/);
+    expect(() => build({ from: "f@x.test, Jane" })).toThrow(/`from` ends with a name without an address/);
+    expect(() => build({ replyTo: "r@x.test, Jane" })).toThrow(/`replyTo` ends with a name without an address/);
+    expect(() => build({ replyTo: "Jane" })).toThrow(/`replyTo` ends with a name without an address/);
+    // Lists of names only keep the existing errors.
+    expect(() => build({ to: "Jane" })).toThrow(/`to` must contain at least one address/);
+    expect(() => build({ from: '"Jane"' })).toThrow(/`from` must contain an address/);
+    // A stray name that an address follows is dropped.
+    expect(build({ to: '"Quoted", a@x.test' }).envelope.rcptTo).toEqual([{ email: "a@x.test" }]);
+    expect(build({ replyTo: "Doe, r@x.test" }).email.replyTo).toEqual([{ email: "r@x.test" }]);
   });
 
   test("rejects CRLF injection in from, to, replyTo, subject, and headers", () => {

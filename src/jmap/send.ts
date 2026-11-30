@@ -85,14 +85,16 @@ function unquoteName(name: string): string {
  * Parse an address list the way the SMTP adapter (nodemailer) reads it: bare
  * addresses and `Name <address>` entries, comma-separated. A comma inside a
  * quoted name, or in an unquoted name before `<address>` (`Doe, Jane <jane@x>`),
- * stays part of the name. A name with no address (unquoted or quoted, with no
- * `<address>` right after it) is dropped: nodemailer keeps it in the header but
- * does not deliver to it either. JMAP needs the bare address in `email` and the
- * display name in `name`.
+ * stays part of the name. A stray name with no address (quoted or not) that an
+ * address follows is dropped, not joined to a later name; `trailingName` reports
+ * one with no address after it, so a caller can reject it instead of skipping an
+ * intended recipient. JMAP needs the bare address in `email` and the display name
+ * in `name`.
  */
-function parseAddresses(raw: string): EmailAddress[] {
+function parseAddresses(raw: string): { addresses: EmailAddress[]; trailingName: boolean } {
   const addresses: EmailAddress[] = [];
   let pendingName: string[] = [];
+  let trailingName = false;
   for (const part of splitOnCommas(raw)) {
     const open = part.lastIndexOf("<");
     if (open !== -1 && part.endsWith(">")) {
@@ -100,20 +102,30 @@ function parseAddresses(raw: string): EmailAddress[] {
       const email = part.slice(open + 1, -1).trim();
       addresses.push(name === "" ? { email } : { name, email });
       pendingName = [];
-    } else if (!part.includes("@") && !part.startsWith('"')) {
-      // An unquoted name segment cut off by a comma: it joins an `<address>` part right after it.
-      pendingName.push(part);
-    } else {
-      // A bare address, or a quoted name with no address. Either ends a pending
-      // name, which is then dropped; a quoted name with no address is dropped too.
+      trailingName = false;
+    } else if (part.includes("@")) {
+      // A bare address: a stray name before it is dropped.
+      addresses.push({ email: part });
       pendingName = [];
-      if (part.includes("@")) {
-        addresses.push({ email: part });
-      }
+      trailingName = false;
+    } else {
+      // A name with no address. Unquoted, it may be cut off by a comma and join an
+      // `<address>` part right after it; quoted, it is complete and joins nothing.
+      pendingName = part.startsWith('"') ? [] : [...pendingName, part];
+      trailingName = true;
     }
   }
-  // A name left over at the end has no address: dropped.
-  return addresses;
+  return { addresses, trailingName };
+}
+
+/**
+ * Throw when a parsed list ends with a name without an address: sending to the
+ * rest would silently skip an intended recipient.
+ */
+function rejectTrailingName(field: "to" | "from" | "replyTo", parsed: { trailingName: boolean }): void {
+  if (parsed.trailingName) {
+    throw new Error(`jmap message: \`${field}\` ends with a name without an address`);
+  }
 }
 
 /**
@@ -180,18 +192,24 @@ export function buildEmailCreate(
     throw new Error("jmap message: one of `text` or `html` is required");
   }
   assertNoCrlf("to", message.to);
-  const recipients = parseAddresses(message.to);
-  if (recipients.length === 0) {
+  const to = parseAddresses(message.to);
+  if (to.addresses.length === 0) {
     throw new Error("jmap message: `to` must contain at least one address");
   }
+  rejectTrailingName("to", to);
   assertNoCrlf("from", from);
   const sender = parseAddresses(from);
-  const mailFrom = sender[0];
+  const mailFrom = sender.addresses[0];
   if (mailFrom === undefined) {
     throw new Error("jmap message: `from` must contain an address");
   }
+  rejectTrailingName("from", sender);
+  let replyTo: EmailAddress[] | undefined;
   if (message.replyTo !== undefined) {
     assertNoCrlf("replyTo", message.replyTo);
+    const parsed = parseAddresses(message.replyTo);
+    rejectTrailingName("replyTo", parsed);
+    replyTo = parsed.addresses;
   }
   if (message.subject !== undefined) {
     assertNoCrlf("subject", message.subject);
@@ -227,12 +245,10 @@ export function buildEmailCreate(
   const email: Record<string, unknown> = {
     mailboxIds: { [config.mailboxId]: true },
     keywords: { $seen: true },
-    from: sender,
-    to: recipients,
+    from: sender.addresses,
+    to: to.addresses,
     ...(message.subject !== undefined ? { subject: message.subject } : {}),
-    ...(message.replyTo !== undefined
-      ? { replyTo: parseAddresses(message.replyTo) }
-      : {}),
+    ...(replyTo !== undefined ? { replyTo } : {}),
     ...body,
   };
   if (message.headers !== undefined) {
@@ -247,7 +263,7 @@ export function buildEmailCreate(
     email,
     envelope: {
       mailFrom: { email: mailFrom.email },
-      rcptTo: recipients.map(({ email }) => ({ email })),
+      rcptTo: to.addresses.map(({ email }) => ({ email })),
     },
   };
 }
@@ -453,7 +469,7 @@ function pickIdentity(
     }
   }
   const lower =
-    from !== undefined ? parseAddresses(from)[0]?.email.toLowerCase() : undefined;
+    from !== undefined ? parseAddresses(from).addresses[0]?.email.toLowerCase() : undefined;
   const matched =
     lower !== undefined
       ? valid.find((i) => i.email.toLowerCase() === lower)

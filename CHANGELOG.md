@@ -17,13 +17,16 @@ All notable changes to this project are documented here. The format is based on
 - `parseSubmitResponse` (so `sendViaJmap`) now returns the `Email` id as `messageId` when the server
   lists the submission as created but gives no id, as `JmapSendResult` documents. Before, it threw,
   so the sent message was marked failed and could be sent again on retry.
-- The JMAP sender now drops a name that has no address (quoted or not) in `from`, `to` and
-  `replyTo`, as the SMTP adapter does when it delivers. `Doe, a@example.com, Jane <jane@example.com>`
-  now sends to `a@example.com` and `Jane <jane@example.com>`; before, `Doe` was joined to the next
-  display name (`Doe, Jane`). Recipients that went through before still go through. A name with no
-  address at the end of the list (`a@example.com, Jane`) used to be sent as an address the server
-  rejected; it is now dropped too, and a list with only such names throws the usual "at least one
-  address" (or, for `from`, "must contain an address") error.
+- The JMAP sender now drops a stray name with no address (quoted or not) in `from`, `to` and
+  `replyTo` when an address follows it, as the SMTP adapter does when it delivers.
+  `Doe, a@example.com, Jane <jane@example.com>` now sends to `a@example.com` and
+  `Jane <jane@example.com>`; before, `Doe` was joined to the next display name (`Doe, Jane`).
+  Recipients that went through before still go through.
+- A list that ends with a name without an address (`a@example.com, Jane`) now throws
+  ``jmap message: `<field>` ends with a name without an address`` before sending. Before, the name
+  was sent as an address and the server rejected the send. A `to` or `from` with only names throws
+  the existing "at least one address" / "must contain an address" error; a `replyTo` with only
+  names throws the new one.
 
 ## [0.2.0] - 2026-11-28
 
