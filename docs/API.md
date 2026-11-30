@@ -272,7 +272,6 @@ The JMAP and SMTP helpers throw a plain `Error`:
 | ``jmap message: `to` must contain at least one address``                    | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: `from` is required (pass `message.from` or `config.from`)`` | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: `from` must contain an address``                            | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
-| ``jmap message: `<field>` ends with a name without an address``             | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: one of `text` or `html` is required``                       | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | ``jmap message: `<field>` must not contain CR or LF``                       | `buildEmailCreate`, `buildSubmitRequest`, `sendViaJmap`         |
 | `jmap: request failed (HTTP <status>)`                                      | `sendViaJmap`, `discoverJmapSession`                            |
@@ -372,10 +371,11 @@ addresses and `Name <address>` entries, comma-separated, as the SMTP adapter
 does: each becomes a JMAP `EmailAddress` (`{ name, email }`), and the envelope
 uses only the bare addresses. A comma inside a quoted name, or in an unquoted
 name right before `<address>` (`Doe, Jane <jane@example.com>`), stays part of
-the name. A stray name with no address that an address follows
-(`Doe, a@example.com`) is dropped; the SMTP adapter does not deliver to it
-either. A list that ends with a name without an address (`a@example.com, Jane`)
-throws, so an intended recipient is never skipped. With both `text`
+the name. An unquoted name that another entry separates from the next
+`<address>` part does not join that name; it is dropped
+(`Doe, a@example.com, Jane <jane@example.com>` gives `a@example.com` and
+`Jane <jane@example.com>`). Any other name with no address is passed through
+as the address. With both `text`
 and `html` the body is `multipart/alternative`. Each header becomes a
 `header:<Name>:asText` property. The email is filed in `config.mailboxId` with
 the `$seen` keyword. Throws on CR or LF anywhere in `to`, `from`, `replyTo`,
