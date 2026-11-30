@@ -1,3 +1,4 @@
+import addressparser from "nodemailer/lib/addressparser";
 import { describe, expect, test } from "vitest";
 import {
   buildEmailCreate,
@@ -239,6 +240,109 @@ describe("buildEmailCreate", () => {
   test("passes a name with no address through unchanged, for the server to reject", () => {
     const { envelope } = buildEmailCreate({ to: "a@x.test, Jane", from: "f@x.test", text: "x" }, BUILD_CONFIG);
     expect(envelope.rcptTo).toEqual([{ email: "a@x.test" }, { email: "Jane" }]);
+  });
+
+  test("a stray name does not join a later display name across another entry", () => {
+    const to = (list: string) => buildEmailCreate({ to: list, from: "f@x.test", text: "x" }, BUILD_CONFIG).email.to;
+    expect(to("Doe, a@x.test, Jane <j@x.test>")).toEqual([{ email: "a@x.test" }, { name: "Jane", email: "j@x.test" }]);
+    expect(to("Doe, a@x.test, X, Jane <j@x.test>")).toEqual([
+      { email: "a@x.test" },
+      { name: "X, Jane", email: "j@x.test" },
+    ]);
+    expect(to('Doe, "Bob", <b@x.test>')).toEqual([{ email: '"Bob"' }, { email: "b@x.test" }]);
+    const { email } = buildEmailCreate(
+      { to: "t@x.test", from: "Doe, f@x.test, Acme <no-reply@x.test>", text: "x" },
+      BUILD_CONFIG,
+    );
+    expect(email.from).toEqual([{ email: "f@x.test" }, { name: "Acme", email: "no-reply@x.test" }]);
+  });
+
+  test("a name with no `<address>` after it is still passed through as an address", () => {
+    const rcpt = (list: string) =>
+      buildEmailCreate({ to: list, from: "f@x.test", text: "x" }, BUILD_CONFIG).envelope.rcptTo.map((r) => r.email);
+    expect(rcpt("a@x.test, bobx.test, c@x.test")).toEqual(["a@x.test", "c@x.test", "bobx.test"]);
+    expect(rcpt("bob at x.test, c@x.test")).toEqual(["c@x.test", "bob at x.test"]);
+    expect(rcpt('a@x.test, "Bob Smith", c@x.test')).toEqual(["a@x.test", '"Bob Smith"', "c@x.test"]);
+    expect(rcpt("Doe, a@x.test")).toEqual(["a@x.test", "Doe"]);
+  });
+
+  test("names the addresses as the SMTP adapter (nodemailer) does when every name has an address", () => {
+    const inputs = [
+      'Doe, Jane <jane@x.test>, "Roe, \\"Rick\\"" <rick@x.test>, <ann@x.test>, bob@x.test',
+      "Doe, a@x.test, Jane <j@x.test>",
+      "a, b, Jane <j@x.test>",
+    ];
+    for (const list of inputs) {
+      // nodemailer also lists a stray name as `{ name, address: "" }`; compare the addressed entries.
+      const expected = addressparser(list, { flatten: true })
+        .filter(({ address }) => address !== "")
+        .map(({ name, address }) => (name === "" ? { email: address } : { name, email: address }));
+      expect(buildEmailCreate({ to: list, from: "f@x.test", text: "x" }, BUILD_CONFIG).email.to, list).toEqual(
+        expected,
+      );
+    }
+  });
+
+  test("matches the previous parser on every input except a stray name folded into a later name", () => {
+    // The parser before this fix, for inputs whose commas all separate entries.
+    const previous = (parts: string[]) => {
+      const out: Array<{ name?: string; email: string }> = [];
+      let pending: string[] = [];
+      for (const part of parts) {
+        const open = part.lastIndexOf("<");
+        if (open !== -1 && part.endsWith(">")) {
+          const raw = [...pending, part.slice(0, open)].join(", ").trim();
+          const name = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).replace(/\\(.)/g, "$1") : raw;
+          const email = part.slice(open + 1, -1).trim();
+          out.push(name === "" ? { email } : { name, email });
+          pending = [];
+        } else if (!part.includes("@") && !part.startsWith('"')) {
+          pending.push(part);
+        } else {
+          out.push({ email: part });
+        }
+      }
+      return [...out, ...pending.map((email) => ({ email }))];
+    };
+    const isName = (part: string) => !part.includes("<") && !part.includes("@") && !part.startsWith('"');
+    // A fold: an unquoted name, then another non-`<address>` entry, then an `<address>` part.
+    const folds = (parts: string[]) => {
+      let pending = false;
+      let stray = false;
+      for (const part of parts) {
+        if (part.endsWith(">")) {
+          if (stray) return true;
+          pending = false;
+        } else if (isName(part)) {
+          pending = true;
+        } else if (pending) {
+          stray = true;
+        }
+      }
+      return false;
+    };
+    const tokens = ["a@x.test", "<b@x.test>", "Jane <j@x.test>", "Doe", '"Bob Smith"', "bobx.test", '"Roe, R" <r@x.test>'];
+    const lists: string[][] = [[]];
+    for (let size = 1; size <= 4; size++) {
+      for (const list of lists.filter((l) => l.length === size - 1)) {
+        for (const token of tokens) lists.push([...list, token]);
+      }
+    }
+    let folded = 0;
+    for (const parts of lists.filter((l) => l.length > 0)) {
+      const to = parts.join(", ");
+      const now = buildEmailCreate({ to, from: "f@x.test", text: "x" }, BUILD_CONFIG);
+      const before = previous(parts);
+      // Recipients are always the same as before.
+      expect(now.envelope.rcptTo.map((r) => r.email), to).toEqual(before.map((e) => e.email));
+      if (folds(parts)) {
+        folded++;
+        expect(now.email.to, to).not.toEqual(before);
+      } else {
+        expect(now.email.to, to).toEqual(before);
+      }
+    }
+    expect(folded).toBeGreaterThan(100);
   });
 
   test("rejects CRLF injection in from, to, replyTo, subject, and headers", () => {

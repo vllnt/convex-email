@@ -85,12 +85,16 @@ function unquoteName(name: string): string {
  * Parse an address list the way the SMTP adapter (nodemailer) reads it: bare
  * addresses and `Name <address>` entries, comma-separated. A comma inside a
  * quoted name, or in an unquoted name before `<address>` (`Doe, Jane <jane@x>`),
- * stays part of the name. JMAP needs the bare address in `email` and the
- * display name in `name`.
+ * stays part of the name. An unquoted name that another entry separates from the
+ * next `<address>` part (`Doe, a@x, Jane <jane@x>`) does not join that name: it
+ * is dropped. Any other name with no address is passed through as the address.
+ * JMAP needs the bare address in `email` and the display name in `name`.
  */
 function parseAddresses(raw: string): EmailAddress[] {
   const addresses: EmailAddress[] = [];
   let pendingName: string[] = [];
+  // Unquoted names with another entry after them: dropped if an `<address>` part follows.
+  let strayNames: string[] = [];
   for (const part of splitOnCommas(raw)) {
     const open = part.lastIndexOf("<");
     if (open !== -1 && part.endsWith(">")) {
@@ -98,14 +102,17 @@ function parseAddresses(raw: string): EmailAddress[] {
       const email = part.slice(open + 1, -1).trim();
       addresses.push(name === "" ? { email } : { name, email });
       pendingName = [];
+      strayNames = [];
     } else if (!part.includes("@") && !part.startsWith('"')) {
-      // An unquoted name segment cut off by a comma: it belongs to the next `<address>`.
+      // An unquoted name segment cut off by a comma: it joins an `<address>` part right after it.
       pendingName.push(part);
     } else {
       addresses.push({ email: part });
+      strayNames = [...strayNames, ...pendingName];
+      pendingName = [];
     }
   }
-  for (const leftover of pendingName) {
+  for (const leftover of [...strayNames, ...pendingName]) {
     addresses.push({ email: leftover });
   }
   return addresses;

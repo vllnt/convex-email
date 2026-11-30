@@ -17,6 +17,10 @@ All notable changes to this project are documented here. The format is based on
 - `parseSubmitResponse` (so `sendViaJmap`) now returns the `Email` id as `messageId` when the server
   lists the submission as created but gives no id, as `JmapSendResult` documents. Before, it threw,
   so the sent message was marked failed and could be sent again on retry.
+- The JMAP sender no longer joins a stray name to a later display name across another entry:
+  `Doe, a@example.com, Jane <jane@example.com>` now gives `a@example.com` and
+  `Jane <jane@example.com>` (was `Doe, Jane`). Recipients are unchanged; every other input gives
+  the same result as before.
 
 ## [0.2.0] - 2026-11-28
 
