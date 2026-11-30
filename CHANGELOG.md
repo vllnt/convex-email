@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format is based on
   `Doe, a@example.com, Jane <jane@example.com>` now gives `a@example.com` and
   `Jane <jane@example.com>` (was `Doe, Jane`). Recipients are unchanged; every other input gives
   the same result as before.
+- Privacy check: same result on macOS as on Linux (unsupported pattern forms are refused instead of
+  silently missing); scripts run on macOS bash 3.2; CI fails red on an invalid private-pattern
+  secret line.
 
 ## [0.2.0] - 2026-11-28
 
