@@ -91,6 +91,13 @@ function unquoteName(name: string): string {
 function parseAddresses(raw: string): EmailAddress[] {
   const addresses: EmailAddress[] = [];
   let pendingName: string[] = [];
+  // A name segment with no `<address>` after it is passed through as its own entry.
+  const flushPendingName = (): void => {
+    for (const leftover of pendingName) {
+      addresses.push({ email: leftover });
+    }
+    pendingName = [];
+  };
   for (const part of splitOnCommas(raw)) {
     const open = part.lastIndexOf("<");
     if (open !== -1 && part.endsWith(">")) {
@@ -99,15 +106,15 @@ function parseAddresses(raw: string): EmailAddress[] {
       addresses.push(name === "" ? { email } : { name, email });
       pendingName = [];
     } else if (!part.includes("@") && !part.startsWith('"')) {
-      // An unquoted name segment cut off by a comma: it belongs to the next `<address>`.
+      // An unquoted name segment cut off by a comma: it joins an `<address>` part right after it.
       pendingName.push(part);
     } else {
+      // A bare address ends any pending name: it stays its own entry, as nodemailer reads it.
+      flushPendingName();
       addresses.push({ email: part });
     }
   }
-  for (const leftover of pendingName) {
-    addresses.push({ email: leftover });
-  }
+  flushPendingName();
   return addresses;
 }
 

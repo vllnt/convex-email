@@ -1,3 +1,4 @@
+import addressparser from "nodemailer/lib/addressparser";
 import { describe, expect, test } from "vitest";
 import {
   buildEmailCreate,
@@ -234,6 +235,38 @@ describe("buildEmailCreate", () => {
         { email: "bob@x.test" },
       ],
     });
+  });
+
+  test("a name with no address before a bare address stays its own entry", () => {
+    const { email } = buildEmailCreate(
+      { to: "Doe, a@x.test, Jane <j@x.test>", from: "f@x.test", text: "x" },
+      BUILD_CONFIG,
+    );
+    expect(email.to).toEqual([
+      { email: "Doe" },
+      { email: "a@x.test" },
+      { name: "Jane", email: "j@x.test" },
+    ]);
+  });
+
+  test("reads address lists the same way as the SMTP adapter (nodemailer)", () => {
+    const inputs = [
+      'Doe, Jane <jane@x.test>, "Roe, \\"Rick\\"" <rick@x.test>, <ann@x.test>, bob@x.test',
+      "Doe, a@x.test, Jane <j@x.test>",
+      "foo, a@x.test",
+      "a@x.test, Jane",
+      "a, b, Jane <j@x.test>",
+    ];
+    for (const to of inputs) {
+      // nodemailer keeps a name with no address as `{ name, address: "" }`; the JMAP
+      // sender passes it through as the address, for the server to reject.
+      const expected = addressparser(to, { flatten: true }).map(({ name, address }) =>
+        address === "" ? { email: name } : name === "" ? { email: address } : { name, email: address },
+      );
+      expect(buildEmailCreate({ to, from: "f@x.test", text: "x" }, BUILD_CONFIG).email.to, to).toEqual(
+        expected,
+      );
+    }
   });
 
   test("passes a name with no address through unchanged, for the server to reject", () => {
