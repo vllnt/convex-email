@@ -71,9 +71,10 @@ export interface JmapConfig {
  * shape to the SMTP adapter's message so a host can target either transport.
  */
 export interface JmapMessage {
-  /** The recipient address (one address or a comma-separated list). */
+  /** The recipient address (one address or a comma-separated list). Bare
+   * addresses and `Name <address>` entries both work, as with the SMTP adapter. */
   to: string;
-  /** The sender address; falls back to {@link JmapConfig.from} when omitted. */
+  /** The sender address (bare or `Name <address>`); falls back to {@link JmapConfig.from} when omitted. */
   from?: string | undefined;
   /** The message subject line. */
   subject?: string | undefined;

@@ -201,6 +201,46 @@ describe("buildEmailCreate", () => {
     ).toThrow(/at least one address/);
   });
 
+  test("rejects a from that resolves to no address", () => {
+    expect(() =>
+      buildEmailCreate({ to: "t@example.com", from: " , ", text: "x" }, BUILD_CONFIG),
+    ).toThrow(/`from` must contain an address/);
+  });
+
+  test("splits display-name addresses into name and bare email, like the SMTP adapter", () => {
+    const { email, envelope } = buildEmailCreate(
+      {
+        from: "Acme <no-reply@acme.test>",
+        to: 'Doe, Jane <jane@x.test>, "Roe, \\"Rick\\"" <rick@x.test>, <ann@x.test>, bob@x.test',
+        replyTo: "Support <help@acme.test>",
+        text: "hi",
+      },
+      BUILD_CONFIG,
+    );
+    expect(email.from).toEqual([{ name: "Acme", email: "no-reply@acme.test" }]);
+    expect(email.to).toEqual([
+      { name: "Doe, Jane", email: "jane@x.test" },
+      { name: 'Roe, "Rick"', email: "rick@x.test" },
+      { email: "ann@x.test" },
+      { email: "bob@x.test" },
+    ]);
+    expect(email.replyTo).toEqual([{ name: "Support", email: "help@acme.test" }]);
+    expect(envelope).toEqual({
+      mailFrom: { email: "no-reply@acme.test" },
+      rcptTo: [
+        { email: "jane@x.test" },
+        { email: "rick@x.test" },
+        { email: "ann@x.test" },
+        { email: "bob@x.test" },
+      ],
+    });
+  });
+
+  test("passes a name with no address through unchanged, for the server to reject", () => {
+    const { envelope } = buildEmailCreate({ to: "a@x.test, Jane", from: "f@x.test", text: "x" }, BUILD_CONFIG);
+    expect(envelope.rcptTo).toEqual([{ email: "a@x.test" }, { email: "Jane" }]);
+  });
+
   test("rejects CRLF injection in from, to, replyTo, subject, and headers", () => {
     const base = { to: "t@example.com", from: "f@example.com", text: "x" };
     expect(() =>
@@ -287,6 +327,16 @@ describe("parseSubmitResponse", () => {
       messageId: "S9",
       emailId: "E9",
     });
+  });
+
+  test("falls back to the Email id when the submission is created without an id", () => {
+    const body = {
+      methodResponses: [
+        ["Email/set", { created: { draft: { id: "M1" } } }, "0"],
+        ["EmailSubmission/set", { created: { sub: {} } }, "1"],
+      ],
+    };
+    expect(parseSubmitResponse(body)).toEqual({ messageId: "M1", emailId: "M1" });
   });
 
   test("ignores a non-array entry and a same-name non-record invocation", () => {
