@@ -371,7 +371,8 @@ addresses and `Name <address>` entries, comma-separated, as the SMTP adapter
 does: each becomes a JMAP `EmailAddress` (`{ name, email }`), and the envelope
 uses only the bare addresses. A comma inside a quoted name, or in an unquoted
 name right before `<address>` (`Doe, Jane <jane@example.com>`), stays part of
-the name. With both `text`
+the name. A name with no address (`Doe, a@example.com`) is dropped; the SMTP
+adapter does not deliver to it either. With both `text`
 and `html` the body is `multipart/alternative`. Each header becomes a
 `header:<Name>:asText` property. The email is filed in `config.mailboxId` with
 the `$seen` keyword. Throws on CR or LF anywhere in `to`, `from`, `replyTo`,

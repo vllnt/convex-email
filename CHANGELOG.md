@@ -17,9 +17,13 @@ All notable changes to this project are documented here. The format is based on
 - `parseSubmitResponse` (so `sendViaJmap`) now returns the `Email` id as `messageId` when the server
   lists the submission as created but gives no id, as `JmapSendResult` documents. Before, it threw,
   so the sent message was marked failed and could be sent again on retry.
-- The JMAP sender no longer joins a name with no address to a later display name: in
-  `Doe, a@example.com, Jane <jane@example.com>` the name of `jane@example.com` is now `Jane` (was
-  `Doe, Jane`), and `Doe` stays its own entry before `a@example.com`, as the SMTP adapter reads it.
+- The JMAP sender now drops a name that has no address (quoted or not) in `from`, `to` and
+  `replyTo`, as the SMTP adapter does when it delivers. `Doe, a@example.com, Jane <jane@example.com>`
+  now sends to `a@example.com` and `Jane <jane@example.com>`; before, `Doe` was joined to the next
+  display name (`Doe, Jane`). Recipients that went through before still go through. A name with no
+  address at the end of the list (`a@example.com, Jane`) used to be sent as an address the server
+  rejected; it is now dropped too, and a list with only such names throws the usual "at least one
+  address" (or, for `from`, "must contain an address") error.
 
 ## [0.2.0] - 2026-11-28
 

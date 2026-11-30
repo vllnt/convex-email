@@ -85,19 +85,14 @@ function unquoteName(name: string): string {
  * Parse an address list the way the SMTP adapter (nodemailer) reads it: bare
  * addresses and `Name <address>` entries, comma-separated. A comma inside a
  * quoted name, or in an unquoted name before `<address>` (`Doe, Jane <jane@x>`),
- * stays part of the name. JMAP needs the bare address in `email` and the
+ * stays part of the name. A name with no address (unquoted or quoted, with no
+ * `<address>` right after it) is dropped: nodemailer keeps it in the header but
+ * does not deliver to it either. JMAP needs the bare address in `email` and the
  * display name in `name`.
  */
 function parseAddresses(raw: string): EmailAddress[] {
   const addresses: EmailAddress[] = [];
   let pendingName: string[] = [];
-  // A name segment with no `<address>` after it is passed through as its own entry.
-  const flushPendingName = (): void => {
-    for (const leftover of pendingName) {
-      addresses.push({ email: leftover });
-    }
-    pendingName = [];
-  };
   for (const part of splitOnCommas(raw)) {
     const open = part.lastIndexOf("<");
     if (open !== -1 && part.endsWith(">")) {
@@ -109,12 +104,15 @@ function parseAddresses(raw: string): EmailAddress[] {
       // An unquoted name segment cut off by a comma: it joins an `<address>` part right after it.
       pendingName.push(part);
     } else {
-      // A bare address ends any pending name: it stays its own entry, as nodemailer reads it.
-      flushPendingName();
-      addresses.push({ email: part });
+      // A bare address, or a quoted name with no address. Either ends a pending
+      // name, which is then dropped; a quoted name with no address is dropped too.
+      pendingName = [];
+      if (part.includes("@")) {
+        addresses.push({ email: part });
+      }
     }
   }
-  flushPendingName();
+  // A name left over at the end has no address: dropped.
   return addresses;
 }
 

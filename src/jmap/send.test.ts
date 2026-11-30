@@ -237,41 +237,42 @@ describe("buildEmailCreate", () => {
     });
   });
 
-  test("a name with no address before a bare address stays its own entry", () => {
-    const { email } = buildEmailCreate(
-      { to: "Doe, a@x.test, Jane <j@x.test>", from: "f@x.test", text: "x" },
+  test("a name with no address before a bare address is dropped, not joined to a later name", () => {
+    const { email, envelope } = buildEmailCreate(
+      { to: "Doe, a@x.test, Jane <j@x.test>", from: "Doe, f@x.test", text: "x" },
       BUILD_CONFIG,
     );
-    expect(email.to).toEqual([
-      { email: "Doe" },
-      { email: "a@x.test" },
-      { name: "Jane", email: "j@x.test" },
-    ]);
+    expect(email.to).toEqual([{ email: "a@x.test" }, { name: "Jane", email: "j@x.test" }]);
+    expect(email.from).toEqual([{ email: "f@x.test" }]);
+    expect(envelope.mailFrom).toEqual({ email: "f@x.test" });
   });
 
-  test("reads address lists the same way as the SMTP adapter (nodemailer)", () => {
+  test("reads address lists the same way as the SMTP adapter (nodemailer), except names with no address", () => {
     const inputs = [
       'Doe, Jane <jane@x.test>, "Roe, \\"Rick\\"" <rick@x.test>, <ann@x.test>, bob@x.test',
       "Doe, a@x.test, Jane <j@x.test>",
       "foo, a@x.test",
       "a@x.test, Jane",
+      '"Quoted", a@x.test',
       "a, b, Jane <j@x.test>",
     ];
     for (const to of inputs) {
-      // nodemailer keeps a name with no address as `{ name, address: "" }`; the JMAP
-      // sender passes it through as the address, for the server to reject.
-      const expected = addressparser(to, { flatten: true }).map(({ name, address }) =>
-        address === "" ? { email: name } : name === "" ? { email: address } : { name, email: address },
-      );
+      // The one intended difference: nodemailer keeps a name with no address as
+      // `{ name, address: "" }` (and does not deliver to it); the JMAP sender drops it.
+      const expected = addressparser(to, { flatten: true })
+        .filter(({ address }) => address !== "")
+        .map(({ name, address }) => (name === "" ? { email: address } : { name, email: address }));
       expect(buildEmailCreate({ to, from: "f@x.test", text: "x" }, BUILD_CONFIG).email.to, to).toEqual(
         expected,
       );
     }
   });
 
-  test("passes a name with no address through unchanged, for the server to reject", () => {
-    const { envelope } = buildEmailCreate({ to: "a@x.test, Jane", from: "f@x.test", text: "x" }, BUILD_CONFIG);
-    expect(envelope.rcptTo).toEqual([{ email: "a@x.test" }, { email: "Jane" }]);
+  test("drops a name with no address, quoted or not, wherever it stands", () => {
+    const rcpt = (to: string) => buildEmailCreate({ to, from: "f@x.test", text: "x" }, BUILD_CONFIG).envelope.rcptTo;
+    expect(rcpt("a@x.test, Jane")).toEqual([{ email: "a@x.test" }]);
+    expect(rcpt('"Quoted", a@x.test')).toEqual([{ email: "a@x.test" }]);
+    expect(() => rcpt("Jane")).toThrow(/at least one address/);
   });
 
   test("rejects CRLF injection in from, to, replyTo, subject, and headers", () => {
