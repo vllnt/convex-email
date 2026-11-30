@@ -113,6 +113,6 @@ export interface JmapDiscoverOptions {
   sessionUrl: string;
   /** The bearer access token. */
   token: string;
-  /** Pick the sending identity whose address matches this `from`; otherwise the first identity is used (and becomes the config default `from`). */
+  /** Pick the sending identity whose address matches this `from` (bare or `Name <address>`); otherwise the first identity is used (and becomes the config default `from`). */
   from?: string;
 }

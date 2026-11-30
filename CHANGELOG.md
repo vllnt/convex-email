@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format is based on
   Before, it sent the whole string as the address (and split `Doe, Jane <jane@example.com>` into two
   bad recipients), so JMAP servers rejected the message. It now sends `{ name, email }` and puts only
   the bare address in the envelope. A `from` with no address now throws
-  ``jmap message: `from` must contain an address``.
+  ``jmap message: `from` must contain an address``. `discoverJmapSession` matches such a `from`
+  to an identity by its bare address too; before, it fell back to the first identity.
 - `parseSubmitResponse` (so `sendViaJmap`) now returns the `Email` id as `messageId` when the server
   lists the submission as created but gives no id, as `JmapSendResult` documents. Before, it threw,
   so the sent message was marked failed and could be sent again on retry.

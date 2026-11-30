@@ -575,6 +575,31 @@ describe("discoverJmapSession", () => {
     expect(cfg.mailboxId).toBe("mbDrafts");
   });
 
+  test("matches a display-name `from` by its bare address and keeps it as config.from", async () => {
+    const { fetchFn } = queueFetch([
+      sessionOk(),
+      identitiesOk(),
+      mailboxesBody([{ id: "mbSent", role: "sent" }]),
+    ]);
+    const cfg = await discoverJmapSession(fetchFn, {
+      sessionUrl,
+      token: "tok",
+      from: "Bee Team <B@example.com>",
+    });
+    expect(cfg.identityId).toBe("idB");
+    expect(cfg.from).toBe("Bee Team <B@example.com>");
+  });
+
+  test("uses the first identity when `from` holds no address", async () => {
+    const { fetchFn } = queueFetch([
+      sessionOk(),
+      identitiesOk(),
+      mailboxesBody([{ id: "mbSent", role: "sent" }]),
+    ]);
+    const cfg = await discoverJmapSession(fetchFn, { sessionUrl, token: "tok", from: " , " });
+    expect(cfg.identityId).toBe("idA");
+  });
+
   test("uses the first identity when `from` matches none, and the first mailbox with no roles", async () => {
     const { fetchFn } = queueFetch([
       sessionOk(),

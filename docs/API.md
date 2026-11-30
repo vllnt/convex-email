@@ -341,8 +341,9 @@ discoverJmapSession(fetchFn: JmapFetch, opts: JmapDiscoverOptions): Promise<Jmap
 
 GETs `opts.sessionUrl` for the `apiUrl` and the primary
 `urn:ietf:params:jmap:mail` account, then calls `Identity/get` and
-`Mailbox/get`. The identity is the one whose email matches `opts.from`
-(case-insensitive), else the first. The mailbox is the one with role `sent`,
+`Mailbox/get`. The identity is the one whose email matches the address in
+`opts.from` (case-insensitive; for `Name <address>`, the part in angle
+brackets), else the first. The mailbox is the one with role `sent`,
 else `drafts`, else the first. The result's `from` is `opts.from`, else the
 identity's email. Three HTTP requests; run it once and keep the result.
 

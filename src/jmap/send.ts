@@ -431,7 +431,8 @@ async function jmapCall(
   return json.methodResponses;
 }
 
-/** Pick the sending identity (by `from`, else the first) from an `Identity/get` list. */
+/** Pick the sending identity (by `from`'s bare address, so `Name <address>`
+ * matches too, else the first) from an `Identity/get` list. */
 function pickIdentity(
   list: unknown[],
   from?: string,
@@ -446,7 +447,8 @@ function pickIdentity(
       valid.push({ id: item.id, email: item.email });
     }
   }
-  const lower = from?.toLowerCase();
+  const lower =
+    from !== undefined ? parseAddresses(from)[0]?.email.toLowerCase() : undefined;
   const matched =
     lower !== undefined
       ? valid.find((i) => i.email.toLowerCase() === lower)
