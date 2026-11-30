@@ -18,8 +18,8 @@ All notable changes to this project are documented here. The format is based on
   lists the submission as created but gives no id, as `JmapSendResult` documents. Before, it threw,
   so the sent message was marked failed and could be sent again on retry.
 - The JMAP sender no longer joins a name with no address to a later display name: in
-  `Doe, a@x.com, Jane <j@x.com>` the name of `j@x.com` is now `Jane` (was `Doe, Jane`), and `Doe`
-  stays its own entry before `a@x.com`, as the SMTP adapter reads it.
+  `Doe, a@example.com, Jane <jane@example.com>` the name of `jane@example.com` is now `Jane` (was
+  `Doe, Jane`), and `Doe` stays its own entry before `a@example.com`, as the SMTP adapter reads it.
 
 ## [0.2.0] - 2026-11-28
 
