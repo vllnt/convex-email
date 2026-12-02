@@ -700,7 +700,7 @@ describe("email — built-in prune cron", () => {
     expect(job?.args).toEqual([{ batch: 200, maxBytes: PRUNE_MAX_BYTES }]);
   });
 
-  // Convex caps the data one mutation reads (8 MiB on the smallest plan); convex-test
+  // Convex caps the data one mutation reads (16 MiB on every plan); convex-test
   // does not, so the test counts the rows one cron pass deletes. Before the byte
   // budget, the cron's pass read all 200 rows of its batch, payload included.
   test("one cron pass stays under the read limit when payloads are large", async () => {
@@ -732,7 +732,7 @@ describe("email — built-in prune cron", () => {
     expect(cronFn).toBeDefined();
     const [cronArgs] = job?.args as [Record<string, unknown>];
     const removed = await t.mutation(cronFn!, cronArgs);
-    const readLimitRows = Math.floor((8 * 1024 * 1024) / 900_000);
+    const readLimitRows = Math.floor((16 * 1024 * 1024) / 900_000);
     expect(removed).toBeGreaterThan(0);
     expect(removed).toBeLessThan(readLimitRows);
 

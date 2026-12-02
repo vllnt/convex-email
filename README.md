@@ -526,7 +526,7 @@ longer matches.
   rows per pass, and also stops a pass once the rows it read reach 4 MiB (the
   next pass is scheduled right away). It cannot be turned off or reconfigured.
 - Your own `prune` call reads `batch` whole rows, payload included, and Convex
-  limits how much one mutation reads (8 MiB on some plans). If payloads are
+  limits how much one mutation reads (16 MiB). If payloads are
   large (full HTML), pass a smaller `batch`: for example 50 for payloads up to
   100 KB.
 - `listByStatus` orders by `createdAt`, so a re-queued message keeps its place.
