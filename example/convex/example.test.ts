@@ -6,10 +6,11 @@ import { api, components } from "./_generated/api";
 import schema from "./schema";
 import { Email } from "../../src/client";
 import { register } from "../../src/test";
-import crons, { PRUNE_BATCH, PRUNE_INTERVAL } from "../../src/component/crons";
+import crons, { PRUNE_BATCH, PRUNE_INTERVAL, PRUNE_MAX_BYTES } from "../../src/component/crons";
 import componentSchema from "../../src/component/schema";
 import { internalMutation } from "../../src/component/_generated/server";
 import {
+  DEFAULT_RETENTION_MS,
   MAX_ADDRESS_LENGTH,
   MAX_ERROR_LENGTH,
   MAX_ID_LENGTH,
@@ -694,10 +695,85 @@ describe("email — built-in prune cron", () => {
     expect(PRUNE_BATCH).toBe(200);
     expect(Object.keys(crons.crons)).toContain("email:prune");
     const job = crons.crons["email:prune"];
-    expect(job?.name).toBe("mutations:prune");
-    expect(job?.args).toEqual([{ batch: 200 }]);
+    expect(job?.name).toBe("mutations:pruneBounded");
+    expect(PRUNE_MAX_BYTES).toBe(4 * 1024 * 1024);
+    expect(job?.args).toEqual([{ batch: 200, maxBytes: PRUNE_MAX_BYTES }]);
+  });
+
+  // Convex caps the data one mutation reads (8 MiB on the smallest plan); convex-test
+  // does not, so the test counts the rows one cron pass deletes. Before the byte
+  // budget, the cron's pass read all 200 rows of its batch, payload included.
+  test("one cron pass stays under the read limit when payloads are large", async () => {
+    const t = convexTest(schema, modules);
+    const email = t.registerComponent<CronModules>("email", componentSchema, componentModules);
+    const payload = { subject: "s", html: "x".repeat(900_000) };
+    for (let i = 0; i < 20; i++) {
+      await t.mutation(api.example.enqueue, {
+        messageId: `big${String(i)}`,
+        to: "u@example.com",
+        from: "f@example.com",
+        transport: "jmap",
+        payload,
+      });
+      await t.mutation(api.example.markSent, { messageId: `big${String(i)}` });
+    }
+    await t.mutation(api.example.enqueue, {
+      messageId: "big_queued",
+      to: "u@example.com",
+      from: "f@example.com",
+      transport: "jmap",
+      payload,
+    });
+    vi.setSystemTime(DEFAULT_RETENTION_MS + 1_000);
+
+    const job = crons.crons["email:prune"];
+    const [moduleName = "", functionName = ""] = (job?.name ?? "").split(":");
+    const cronFn = email[moduleName]?.[functionName];
+    expect(cronFn).toBeDefined();
+    const [cronArgs] = job?.args as [Record<string, unknown>];
+    const removed = await t.mutation(cronFn!, cronArgs);
+    const readLimitRows = Math.floor((8 * 1024 * 1024) / 900_000);
+    expect(removed).toBeGreaterThan(0);
+    expect(removed).toBeLessThan(readLimitRows);
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    for (let i = 0; i < 20; i++) {
+      expect(await t.query(api.example.get, { messageId: `big${String(i)}` })).toBeNull();
+    }
+    expect((await t.query(api.example.get, { messageId: "big_queued" }))?.status).toBe("queued");
+  });
+
+  test("the bounded pass stops at its batch and fills it across both terminal states", async () => {
+    const t = convexTest(schema, modules);
+    const email = t.registerComponent<CronModules>("email", componentSchema, componentModules);
+    const pruneBounded = email.mutations?.pruneBounded;
+    expect(pruneBounded).toBeDefined();
+    for (const id of ["s1", "s2", "s3"]) {
+      await t.mutation(api.example.enqueue, { messageId: id, to: "u@example.com", from: "f@example.com", transport: "jmap" });
+      await t.mutation(api.example.markSent, { messageId: id });
+    }
+    await t.mutation(api.example.enqueue, {
+      messageId: "f1",
+      to: "u@example.com",
+      from: "f@example.com",
+      transport: "jmap",
+      maxAttempts: 1,
+    });
+    await t.mutation(api.example.markSending, { messageId: "f1" });
+    await t.mutation(api.example.markFailed, { messageId: "f1" });
+    vi.setSystemTime(1_000);
+    expect(await t.mutation(pruneBounded!, { before: 1_000, batch: 2, maxBytes: PRUNE_MAX_BYTES })).toBe(2);
+    expect(await t.mutation(pruneBounded!, { before: 1_000, batch: 5, maxBytes: PRUNE_MAX_BYTES })).toBe(2);
+    expect(await t.query(api.example.get, { messageId: "f1" })).toBeNull();
+    expect(await t.mutation(pruneBounded!, { batch: 5, maxBytes: PRUNE_MAX_BYTES })).toBe(0);
+    await expect(t.mutation(pruneBounded!, { batch: 0, maxBytes: PRUNE_MAX_BYTES })).rejects.toThrow(/INVALID_BATCH/);
   });
 });
+
+type CronModules = Record<
+  string,
+  Record<string, FunctionReference<"mutation", "internal", Record<string, unknown>, number>> | undefined
+>;
 
 describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
   test("flushes queued messages over the (fake) SMTP transport and records the outcome", async () => {

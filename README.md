@@ -522,8 +522,13 @@ longer matches.
   than `before` (default 30 days ago). `batch` defaults to 200 and must be
   1..500. A full batch schedules another pass; the return value counts the
   first pass only.
-- The built-in cron runs `prune` every 24 hours with `batch` 200 and the
-  30-day default. It cannot be turned off or reconfigured.
+- The built-in cron prunes every 24 hours with the 30-day default, up to 200
+  rows per pass, and also stops a pass once the rows it read reach 4 MiB (the
+  next pass is scheduled right away). It cannot be turned off or reconfigured.
+- Your own `prune` call reads `batch` whole rows, payload included, and Convex
+  limits how much one mutation reads (8 MiB on some plans). If payloads are
+  large (full HTML), pass a smaller `batch`: for example 50 for payloads up to
+  100 KB.
 - `listByStatus` orders by `createdAt`, so a re-queued message keeps its place.
   `paginationOpts` is the standard Convex `{ cursor, numItems }`.
 - `subjectRef` is stored and returned, but no method lists messages by it.

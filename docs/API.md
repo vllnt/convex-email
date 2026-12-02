@@ -299,9 +299,11 @@ Causes and fixes: [README, Errors and fixes](../README.md#errors-and-fixes).
 
 ## Cron
 
-Each mount registers one cron, `email:prune`: every 24 hours it runs `prune`
-with `batch` 200 and the default 30-day `before`. The cadence is a module
-constant; it cannot be changed or turned off per mount. For a shorter
+Each mount registers one cron, `email:prune`: every 24 hours it deletes `sent`
+and `failed` messages past the default 30-day `before`, up to 200 rows per pass.
+A pass also stops once the rows it read reach 4 MiB, so large payloads stay
+under the Convex per-mutation read limit; a full pass schedules the next one.
+The cadence is a module constant; it cannot be changed or turned off per mount. For a shorter
 retention, call `prune` with your own `before` from a host cron.
 
 ## JMAP transport

@@ -1,6 +1,7 @@
-import { ConvexError, v } from "convex/values";
-import { api } from "./_generated/api.js";
-import { mutation } from "./_generated/server.js";
+import { ConvexError, getDocumentSize, v } from "convex/values";
+import { api, internal } from "./_generated/api.js";
+import type { Doc } from "./_generated/dataModel.js";
+import { internalMutation, mutation, type MutationCtx } from "./_generated/server.js";
 import {
   DEFAULT_RETENTION_MS,
   MAX_ADDRESS_LENGTH,
@@ -280,55 +281,102 @@ export const markFailed = mutation({
   },
 });
 
+const pruneArgs = { before: v.optional(v.number()), batch: v.number() };
+
+/** Check `prune` arguments and resolve the default `before` cutoff. */
+function pruneCutoff(args: { before?: number; batch: number }): number {
+  if (!Number.isFinite(args.batch) || !Number.isInteger(args.batch) || args.batch < 1 || args.batch > MAX_PRUNE_BATCH) {
+    throw new ConvexError({ code: "INVALID_BATCH", message: `batch must be an integer between 1 and ${MAX_PRUNE_BATCH}` });
+  }
+  if (args.before !== undefined && !Number.isFinite(args.before)) {
+    throw new ConvexError({ code: "INVALID_BEFORE", message: "before must be finite" });
+  }
+  return args.before ?? Date.now() - DEFAULT_RETENTION_MS;
+}
+
+/**
+ * Delete terminal rows older than `before`, oldest first — `sent` then `failed`,
+ * each via the `by_status_updated` index. Rows are read one at a time and the read
+ * stops at `batch` rows or once the rows read reach `maxBytes`, so a pass never
+ * reads more than `maxBytes` plus one row. Returns how many rows were deleted and
+ * whether the pass stopped early (there may be more).
+ */
+async function pruneTerminal(
+  ctx: MutationCtx,
+  before: number,
+  batch: number,
+  maxBytes: number,
+): Promise<{ removed: number; full: boolean }> {
+  const rows: Doc<"messages">[] = [];
+  let bytes = 0;
+  const full = () => rows.length === batch || bytes >= maxBytes;
+  // Queries are lazy: `failed` is read only if `sent` left room in the pass.
+  const terminal = (status: "sent" | "failed") =>
+    ctx.db
+      .query("messages")
+      .withIndex("by_status_updated", (q) =>
+        q.eq("status", status).lt("updatedAt", before),
+      );
+  for (const query of [terminal("sent"), terminal("failed")]) {
+    if (full()) {
+      break;
+    }
+    for await (const row of query) {
+      rows.push(row);
+      bytes += getDocumentSize(row);
+      if (full()) {
+        break;
+      }
+    }
+  }
+  for (const row of rows) {
+    await ctx.db.delete("messages", row._id);
+  }
+  return { removed: rows.length, full: full() };
+}
+
 /**
  * Delete up to `batch` terminal messages whose `updatedAt < before`, oldest first
  * — `sent` then `failed`, each via the `by_status_updated` index. `before`
- * defaults to `Date.now() - DEFAULT_RETENTION_MS` (30 days) when omitted, so the
- * built-in cron sweeps the messages that went terminal more than 30 days ago. If a full batch
- * was removed there may be more, so the sweep self-reschedules through
+ * defaults to `Date.now() - DEFAULT_RETENTION_MS` (30 days) when omitted. If a full
+ * batch was removed there may be more, so the sweep self-reschedules through
  * `ctx.scheduler` until a short batch signals the tail is clean. Idempotent: only
  * ever removes already-terminal, past-retention rows. Queued and sending messages
  * are never pruned.
  */
 export const prune = mutation({
-  args: { before: v.optional(v.number()), batch: v.number() },
+  args: pruneArgs,
   returns: v.number(),
   handler: async (ctx, args) => {
-    if (!Number.isFinite(args.batch) || !Number.isInteger(args.batch) || args.batch < 1 || args.batch > MAX_PRUNE_BATCH) {
-      throw new ConvexError({ code: "INVALID_BATCH", message: `batch must be an integer between 1 and ${MAX_PRUNE_BATCH}` });
-    }
-    if (args.before !== undefined && !Number.isFinite(args.before)) {
-      throw new ConvexError({ code: "INVALID_BEFORE", message: "before must be finite" });
-    }
-    const before = args.before ?? Date.now() - DEFAULT_RETENTION_MS;
-
-    // Both terminal states, queried explicitly (no query-in-loop): sent first,
-    // then failed for whatever batch budget remains.
-    const sent = await ctx.db
-      .query("messages")
-      .withIndex("by_status_updated", (q) =>
-        q.eq("status", "sent").lt("updatedAt", before),
-      )
-      .take(args.batch);
-    const failed =
-      sent.length < args.batch
-        ? await ctx.db
-            .query("messages")
-            .withIndex("by_status_updated", (q) =>
-              q.eq("status", "failed").lt("updatedAt", before),
-            )
-            .take(args.batch - sent.length)
-        : [];
-
-    for (const row of [...sent, ...failed]) {
-      await ctx.db.delete("messages", row._id);
-    }
-    const removed = sent.length + failed.length;
-
-    if (removed === args.batch) {
+    const before = pruneCutoff(args);
+    const { removed, full } = await pruneTerminal(ctx, before, args.batch, Infinity);
+    if (full) {
       await ctx.scheduler.runAfter(0, api.mutations.prune, {
         before,
         batch: args.batch,
+      });
+    }
+    return removed;
+  },
+});
+
+/**
+ * The built-in cron's prune: like {@link prune}, but a pass also stops once the
+ * rows it read reach `maxBytes` (then self-reschedules), so large payloads cannot
+ * push one pass over the Convex per-mutation read limit. Internal: the host's
+ * `prune` keeps its batch-only behavior.
+ */
+export const pruneBounded = internalMutation({
+  args: { ...pruneArgs, maxBytes: v.number() },
+  returns: v.number(),
+  handler: async (ctx, args) => {
+    const before = pruneCutoff(args);
+    const { removed, full } = await pruneTerminal(ctx, before, args.batch, args.maxBytes);
+    if (full) {
+      await ctx.scheduler.runAfter(0, internal.mutations.pruneBounded, {
+        before,
+        batch: args.batch,
+        maxBytes: args.maxBytes,
       });
     }
     return removed;
