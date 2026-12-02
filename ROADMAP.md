@@ -4,13 +4,13 @@
 > component — enqueue, retry, idempotent send, per-message delivery status; the
 > transport is an optional, host-driven adapter.
 
-**Now:** none active — `0.2.0` is prepared on `main` (see `CHANGELOG.md`) and not released yet; next candidates in [Later](#later)
-**Last updated:** 2026-11-28
+**Now:** none active — `0.2.0` is released; `0.2.1` (fixes) is prepared on `main` (see `CHANGELOG.md`) and not released yet; next candidates in [Later](#later)
+**Last updated:** 2026-12-02
 
 > **Releases:** every merge to `main` publishes a canary under the `canary` dist-tag
 > (`.github/workflows/publish.yml`). A stable version is published only from a
 > `vX.Y.Z` tag the owner pushes on a `main` commit whose version matches
-> `package.json` and a `CHANGELOG.md` entry (see `CONTRIBUTING.md`). `latest` is `0.1.0`.
+> `package.json` and a `CHANGELOG.md` entry (see `CONTRIBUTING.md`). `latest` is `0.2.0`.
 
 ## transactional-queue [DONE 2026-06]
 
@@ -55,7 +55,7 @@ JMAP server; `example/convex` `flushQueuedRouted` routes per `msg.transport`
 - [x] jmap-transport.4 Route per-transport in the `example/convex` flush (`flushQueuedRouted`: `smtp` vs `jmap` by `msg.transport`) and exercise the JMAP path against the component runtime with a fake `fetch`
 - [x] jmap-transport.5 Docs sync — README Transports (generic JMAP: any JMAP server, plain-action note), `docs/API.md` JMAP section, AGENTS.md Key design decision, `llms.txt`
 
-## hardening-0.2.0 [DONE 2026-11, unreleased]
+## hardening-0.2.0 [DONE 2026-11, released 2026-11-28]
 
 **Goal:** Tighten input validation and types before the next stable release; see
 `CHANGELOG.md` `[0.2.0]`.

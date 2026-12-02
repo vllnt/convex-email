@@ -50,7 +50,7 @@ src/
 └── component/
     ├── schema.ts           # sandboxed table: messages {messageId, to, from, transport, status, payload?, attempts, ...}
     ├── convex.config.ts    # defineComponent("email")
-    ├── mutations.ts        # enqueue, markSending, markSent, markFailed, prune
+    ├── mutations.ts        # enqueue, markSending, markSent, markFailed, prune, pruneBounded (internal, cron)
     ├── queries.ts          # get, listByStatus
     ├── validators.ts       # shared validators (messageStatus, messageView, jsonValue)
     └── crons.ts            # daily prune cron (self-rescheduling)
@@ -160,8 +160,10 @@ second instance (`app.use(component, { name })`) for a static partition.
 
 - **Bounded prune + self-reschedule (terminal-only):** `prune` removes up to `batch` terminal messages
   (default 200) past their `updatedAt` cutoff per pass and self-reschedules via `ctx.scheduler` when a
-  full batch was removed. Queued/sending messages are never swept. Idempotent; the built-in daily cron
-  drives it automatically. Default retention 30 days.
+  full batch was removed. Queued/sending messages are never swept. Idempotent. The built-in daily cron
+  runs the internal `pruneBounded`, the same sweep that also stops a pass once the rows read reach
+  `PRUNE_MAX_BYTES` (4 MiB), so large payloads cannot push it over the Convex read limit. Default
+  retention 30 days.
 
 - **Backend-only (no `./react` entry):** delivery-status display is an ordinary reactive `useQuery` over
   the host's own re-exported `get`/`listByStatus` refs — a dedicated hook would wrap the host's `api`

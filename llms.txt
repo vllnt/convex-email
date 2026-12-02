@@ -25,7 +25,8 @@ code units (JavaScript `length`): ids (`messageId`, `transport`,
 with `data.code` `INVALID_ARGUMENT`, `INVALID_MAX_ATTEMPTS`,
 `DUPLICATE_MESSAGE`, `NOT_FOUND`, `TERMINAL_STATE`, `INVALID_TRANSITION`,
 `INVALID_BATCH` or `INVALID_BEFORE`. A daily cron deletes `sent`/`failed`
-messages 30 days after their last update (`prune` batch 200, range 1..500).
+messages 30 days after their last update (200 rows or 4 MiB read per pass;
+`prune` batch defaults to 200, range 1..500; use a smaller batch for large payloads).
 There is no lease for a message stuck in `sending`, no exactly-once delivery
 and no React entry.
 

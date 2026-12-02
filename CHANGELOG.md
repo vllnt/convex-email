@@ -27,6 +27,12 @@ All notable changes to this project are documented here. The format is based on
   `Doe, a@example.com, Jane <jane@example.com>` now gives `a@example.com` and
   `Jane <jane@example.com>` (was `Doe, Jane`). Recipients are unchanged; every other input gives
   the same result as before.
+- The built-in daily prune cron no longer fails when payloads are large. It read 200 whole rows per
+  pass, so with payloads above about 80 KB one pass could pass the Convex per-mutation read limit
+  (16 MiB), throw, delete nothing and fail again the next day. A cron pass now also stops once the
+  rows it read reach 4 MiB and schedules the next pass. The `prune` method is unchanged; README
+  Limits says to pass a smaller `batch` when payloads are large.
+- `ROADMAP.md` said `0.2.0` was not released and `latest` was `0.1.0`; it now matches the tags.
 
 ## [0.2.0] - 2026-11-28
 
