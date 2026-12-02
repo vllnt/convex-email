@@ -10,7 +10,7 @@
 > **Releases:** every merge to `main` publishes a canary under the `canary` dist-tag
 > (`.github/workflows/publish.yml`). A stable version is published only from a
 > `vX.Y.Z` tag the owner pushes on a `main` commit whose version matches
-> `package.json` and a `CHANGELOG.md` entry (see `CONTRIBUTING.md`). `latest` is `0.2.0`.
+> `package.json` and a `CHANGELOG.md` entry (see `CONTRIBUTING.md`).
 
 ## transactional-queue [DONE 2026-06]
 
