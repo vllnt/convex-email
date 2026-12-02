@@ -4,7 +4,7 @@
 > component — enqueue, retry, idempotent send, per-message delivery status; the
 > transport is an optional, host-driven adapter.
 
-**Now:** none active — `0.2.0` is released; `0.2.1` (fixes) is prepared on `main` (see `CHANGELOG.md`) and not released yet; next candidates in [Later](#later)
+**Now:** none active — stable releases are on npm under `latest` (see `CHANGELOG.md`); next candidates in [Later](#later)
 **Last updated:** 2026-12-02
 
 > **Releases:** every merge to `main` publishes a canary under the `canary` dist-tag
