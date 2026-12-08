@@ -18,6 +18,7 @@ import type {
 /** A control character (CR/LF) that must never reach a raw SMTP header. */
 const CRLF = /[\r\n]/;
 
+// eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published .d.ts, which this change keeps identical
 /**
  * Validate and normalize a host-supplied {@link SmtpConfig}, returning a config
  * with `secure` resolved (defaults to `true` for port 465, else `false`). Throws
@@ -36,17 +37,16 @@ export function validateSmtpConfig(
     typeof config.port !== "number" ||
     !Number.isInteger(config.port) ||
     config.port <= 0 ||
-    config.port > 65535
+    config.port > 65_535
   ) {
     throw new Error("smtp config: `port` must be an integer in 1..65535");
   }
-  if (config.auth !== undefined) {
-    if (
-      typeof config.auth.user !== "string" ||
-      typeof config.auth.pass !== "string"
-    ) {
-      throw new Error("smtp config: `auth` requires string `user` and `pass`");
-    }
+  if (
+    config.auth !== undefined &&
+    (typeof config.auth.user !== "string" ||
+      typeof config.auth.pass !== "string")
+  ) {
+    throw new Error("smtp config: `auth` requires string `user` and `pass`");
   }
   const secure = config.secure ?? config.port === 465;
   return { ...config, secure };
@@ -60,18 +60,14 @@ function assertNoCrlf(label: string, value: string): void {
 }
 
 /**
- * Build the transport `sendMail` options from a {@link SmtpMessage} and the
- * resolved config, resolving `from` (message → config default) and guarding the
- * address/subject/header fields against SMTP header (CRLF) injection. Pure.
- *
- * @param message - The outbound message.
- * @param config - The resolved SMTP config (for the `from` default).
- * @returns The mail options to hand to {@link SmtpTransport.sendMail}.
+ * Check a message for `toMailOptions` and return its sender: require `to`, `from`
+ * (message → config default) and one of `text`/`html`, and reject CR/LF in the
+ * address, subject and header fields.
  */
-export function toMailOptions(
+function checkMessage(
   message: SmtpMessage,
   config: Pick<SmtpConfig, "from">,
-): SmtpMailOptions {
+): string {
   if (typeof message.to !== "string" || message.to.trim() === "") {
     throw new Error("smtp message: `to` must be a non-empty string");
   }
@@ -92,14 +88,30 @@ export function toMailOptions(
   if (message.subject !== undefined) {
     assertNoCrlf("subject", message.subject);
   }
-  if (message.headers !== undefined) {
-    for (const [key, value] of Object.entries(message.headers)) {
-      assertNoCrlf(`headers.${key}`, key);
-      assertNoCrlf(`headers.${key}`, value);
-    }
-  }
+  Object.entries(message.headers ?? {}).forEach(([key, value]) => {
+    assertNoCrlf(`headers.${key}`, key);
+    assertNoCrlf(`headers.${key}`, value);
+  });
+  return from;
+}
+
+/**
+ * Build the transport `sendMail` options from a {@link SmtpMessage} and the
+ * resolved config, resolving `from` (message → config default) and guarding the
+ * address/subject/header fields against SMTP header (CRLF) injection. Pure.
+ *
+ * @param message - The outbound message.
+ * @param config - The resolved SMTP config (for the `from` default).
+ * @returns The mail options to hand to {@link SmtpTransport.sendMail}.
+ */
+export function toMailOptions(
+  message: SmtpMessage,
+  config: Pick<SmtpConfig, "from">,
+): SmtpMailOptions {
+  const from = checkMessage(message, config);
   return {
     to: message.to,
+    // eslint-disable-next-line perfectionist/sort-objects -- callers and the transport get this object with its key order from main
     from,
     ...(message.subject === undefined ? {} : { subject: message.subject }),
     ...(message.text === undefined ? {} : { text: message.text }),
@@ -118,6 +130,7 @@ function addressOf(entry: string | { address: string }): string {
 function toSendResult(info: SmtpSendInfo): SmtpSendResult {
   return {
     messageId: info.messageId ?? "",
+    // eslint-disable-next-line perfectionist/sort-objects -- callers get this result with its key order from main
     accepted: (info.accepted ?? []).map(addressOf),
     rejected: (info.rejected ?? []).map(addressOf),
   };

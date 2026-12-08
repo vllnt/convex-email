@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import console from "node:console";
 import {
   copyFileSync,
   existsSync,
@@ -27,6 +28,21 @@ import process from "node:process";
 const SMTP_ENTRY = "./smtp";
 
 /**
+ * @typedef {object} Manifest
+ * @property {string} name - Package name.
+ * @property {Record<string, unknown>} [exports] - The `exports` map.
+ * @property {string} [packageManager] - The pinned package manager.
+ * @property {Record<string, string>} [peerDependencies] - Peer ranges.
+ */
+
+/**
+ * @typedef {object} ImportResult
+ * @property {boolean} ok - Whether the import (and export check) passed.
+ * @property {string} [code] - The error code of a failed import.
+ * @property {string} [message] - The failure message.
+ */
+
+/**
  * Read the installed version of a dev dependency, so the consumer uses the
  * versions this repository is tested with.
  *
@@ -35,6 +51,7 @@ const SMTP_ENTRY = "./smtp";
  * @returns {string} The installed version.
  */
 function installedVersion(directory, name) {
+  /** @type {{ version: string }} */
   const manifest = JSON.parse(
     readFileSync(join(directory, "node_modules", name, "package.json"), "utf8"),
   );
@@ -44,7 +61,7 @@ function installedVersion(directory, name) {
 /**
  * List the `exports` subpaths that have a runtime (`default`) target.
  *
- * @param {Record<string, unknown>} manifest - Parsed `package.json`.
+ * @param {Manifest} manifest - Parsed `package.json`.
  * @returns {string[]} Subpaths such as `.` and `./jmap`.
  */
 function runtimeEntries(manifest) {
@@ -62,14 +79,14 @@ function runtimeEntries(manifest) {
  * @param {string} consumer - Consumer project directory.
  * @param {string} specifier - Full import specifier.
  * @param {string} [mustExport] - An export the module must have.
- * @returns {{ ok: boolean, code?: string, message?: string }} The import outcome.
+ * @returns {ImportResult} The import outcome.
  */
 function tryImport(consumer, specifier, mustExport) {
   const script = `
     try {
       const module = await import(${JSON.stringify(specifier)});
-      const name = ${JSON.stringify(mustExport ?? null)};
-      if (name !== null && typeof module[name] !== "function") {
+      const name = ${JSON.stringify(mustExport ?? "")};
+      if (name !== "" && typeof module[name] !== "function") {
         console.log(JSON.stringify({ ok: false, message: "missing export " + name }));
       } else {
         console.log(JSON.stringify({ ok: true }));
@@ -84,9 +101,11 @@ function tryImport(consumer, specifier, mustExport) {
   );
   const line = result.stdout.trim().split("\n").pop() ?? "";
   try {
-    return JSON.parse(line);
+    /** @type {ImportResult} */
+    const parsed = JSON.parse(line);
+    return parsed;
   } catch {
-    return { ok: false, message: `${result.stdout}${result.stderr}`.trim() };
+    return { message: `${result.stdout}${result.stderr}`.trim(), ok: false };
   }
 }
 
@@ -107,12 +126,12 @@ function pnpmAdd(consumer, packages) {
 }
 
 const directory = resolve(process.argv[2] ?? ".");
+/** @type {Manifest} */
 const manifest = JSON.parse(
   readFileSync(join(directory, "package.json"), "utf8"),
 );
 if (!existsSync(join(directory, "dist"))) {
-  console.error("FAIL  dist/ is missing; run pnpm build first");
-  process.exit(1);
+  throw new Error("dist/ is missing; run pnpm build first");
 }
 
 const entries = runtimeEntries(manifest);
@@ -128,7 +147,7 @@ let failures = 0;
  */
 function report(name, passed, detail) {
   if (passed) {
-    console.log(`OK    ${name}`);
+    console.info(`OK    ${name}`);
     return;
   }
   failures += 1;
@@ -171,7 +190,7 @@ try {
     !existsSync(join(consumer, "node_modules", "nodemailer")),
   );
 
-  for (const entry of entries) {
+  entries.forEach((entry) => {
     const specifier = `${manifest.name}${entry.slice(1)}`;
     const result = tryImport(consumer, specifier);
     if (entry === SMTP_ENTRY) {
@@ -179,7 +198,7 @@ try {
         `${specifier} fails without nodemailer`,
         !result.ok &&
           result.code === "ERR_MODULE_NOT_FOUND" &&
-          /'nodemailer'/.test(result.message ?? ""),
+          (result.message ?? "").includes("'nodemailer'"),
         JSON.stringify(result),
       );
     } else {
@@ -189,14 +208,15 @@ try {
         result.message,
       );
     }
-  }
+  });
 
   // The lowest nodemailer the optional peer range allows, then the tested one.
   const floor = /\d+\.\d+\.\d+/u.exec(
     manifest.peerDependencies?.nodemailer ?? "",
   )?.[0];
-  if (floor === undefined) throw new Error("cannot read the nodemailer peer range");
-  for (const version of [floor, installedVersion(directory, "nodemailer")]) {
+  if (floor === undefined)
+    throw new Error("cannot read the nodemailer peer range");
+  [floor, installedVersion(directory, "nodemailer")].forEach((version) => {
     pnpmAdd(consumer, [`nodemailer@${version}`]);
     const smtp = tryImport(
       consumer,
@@ -208,7 +228,7 @@ try {
       smtp.ok,
       smtp.message,
     );
-  }
+  });
 } finally {
   rmSync(workspace, { force: true, recursive: true });
 }
@@ -217,7 +237,7 @@ if (failures > 0) {
   console.error(`FAILED ${failures} package import check(s)`);
   process.exitCode = 1;
 } else {
-  console.log(
+  console.info(
     `OK    package imports: ${entries.length} runtime entry points checked`,
   );
 }

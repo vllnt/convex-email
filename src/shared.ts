@@ -9,7 +9,12 @@ export const COMPONENT_NAME = "email";
  * while attempts remain. Terminal states are final — once `sent`, or `failed`
  * with attempts exhausted, the message never transitions again.
  */
-export const MESSAGE_STATUSES = ["queued", "sending", "sent", "failed"] as const;
+export const MESSAGE_STATUSES = [
+  "queued",
+  "sending",
+  "sent",
+  "failed",
+] as const;
 
 /** A single message lifecycle status. */
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
@@ -21,7 +26,7 @@ export const TERMINAL_STATUSES: ReadonlySet<MessageStatus> = new Set([
 ]);
 
 /**
- * Default maximum send attempts before a `markFailed` is permanent (the message
+ * Default cap on send attempts before a `markFailed` is permanent (the message
  * lands in terminal `failed` instead of returning to `queued` for another
  * attempt). The host owns the actual transport send and reports each outcome; the
  * component only counts attempts and decides retry-vs-terminal. A per-message

@@ -3,7 +3,7 @@ import { v } from "convex/values";
 /**
  * Opaque host-owned data stored on a message — its `payload` (rendered body,
  * template name + data, headers, attachment refs — whatever the host's transport
- * needs to send). The component never inspects it; it is last-resort arbitrary
+ * needs to send). The component never inspects it; this is last-resort arbitrary
  * data, aliased here rather than left bare in function signatures. The host
  * narrows it at the {@link Email} client boundary via an optional
  * `payloadValidator` parser.
@@ -30,18 +30,18 @@ export const messageStatus = v.union(
  * reason recorded on a failed attempt.
  */
 export const messageView = v.object({
-  messageId: v.string(),
-  to: v.string(),
-  from: v.string(),
-  transport: v.string(),
-  status: messageStatus,
-  payload: v.optional(jsonValue),
-  subjectRef: v.optional(v.string()),
-  idempotencyKey: v.optional(v.string()),
-  providerId: v.optional(v.string()),
   attempts: v.number(),
-  maxAttempts: v.number(),
-  error: v.optional(v.string()),
   createdAt: v.number(),
+  error: v.optional(v.string()),
+  from: v.string(),
+  idempotencyKey: v.optional(v.string()),
+  maxAttempts: v.number(),
+  messageId: v.string(),
+  payload: v.optional(jsonValue),
+  providerId: v.optional(v.string()),
+  status: messageStatus,
+  subjectRef: v.optional(v.string()),
+  to: v.string(),
+  transport: v.string(),
   updatedAt: v.number(),
 });

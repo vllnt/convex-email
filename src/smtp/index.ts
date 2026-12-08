@@ -1,3 +1,4 @@
+// eslint-disable-next-line write-good-comments/write-good-comments -- this module comment ships in the published .d.ts, which this change keeps identical
 /**
  * The optional generic-SMTP transport adapter — a host-side `./smtp` entry the
  * host imports into its OWN `"use node"` action to actually send queued messages
@@ -19,14 +20,14 @@
  *   {@link createSmtpSender} — the real `nodemailer.createTransport`, consumer-E2E verified.
  */
 
-export { sendViaSmtp, validateSmtpConfig, toMailOptions } from "./send.js";
-export { createSmtpTransport, createSmtpSender } from "./transport.js";
+export { sendViaSmtp, toMailOptions, validateSmtpConfig } from "./send.js";
+export { createSmtpSender, createSmtpTransport } from "./transport.js";
 export type {
   SmtpConfig,
-  SmtpMessage,
   SmtpMailOptions,
+  SmtpMessage,
+  SmtpSender,
   SmtpSendInfo,
   SmtpSendResult,
-  SmtpSender,
   SmtpTransport,
 } from "./types.js";

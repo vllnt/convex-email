@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import console from "node:console";
 import {
   copyFileSync,
   existsSync,
@@ -32,19 +33,24 @@ const root = resolve(process.argv[2] ?? ".");
 /** @type {{ name: string, packageManager: string, peerDependencies: Record<string, string> }} */
 const metadata = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 if (!existsSync(join(root, "dist"))) {
-  console.error("FAIL  dist/ is missing; run pnpm build first");
-  process.exit(1);
+  throw new Error("dist/ is missing; run pnpm build first");
 }
 
 /** @param {string} name a dev dependency installed in this repository */
-const installed = (name) =>
-  JSON.parse(
+const installed = (name) => {
+  /** @type {{ version: string }} */
+  const manifest = JSON.parse(
     readFileSync(join(root, "node_modules", name, "package.json"), "utf8"),
-  ).version;
+  );
+  return manifest.version;
+};
 
 /** The lowest convex the peer range allows, such as 1.45.0 for ^1.45.0. */
-const convexFloor = /\d+\.\d+\.\d+/u.exec(metadata.peerDependencies.convex)?.[0];
-if (convexFloor === undefined) throw new Error("cannot read the convex peer range");
+const convexFloor = /\d+\.\d+\.\d+/u.exec(
+  metadata.peerDependencies.convex,
+)?.[0];
+if (convexFloor === undefined)
+  throw new Error("cannot read the convex peer range");
 
 // No other @vllnt docs domain is allowed anywhere in the repository.
 const tracked = execFileSync("git", ["ls-files", "-z"], {
@@ -65,17 +71,16 @@ const run = (command, arguments_, cwd = temporary) =>
   execFileSync(command, arguments_, { cwd, stdio: "inherit" });
 /**
  * The type-checks and the README test below are independent of each other, so
- * they are queued here and run a few at a time once every file is written.
+ * they are queued here and run up to 4 at a time once every file is written.
  * @type {{ label: string, arguments_: string[] }[]}
  */
 const checks = [];
 /**
- * @param {string} label @param {string[]} files @param {string} module @param {string} types
- * @param {string[]} [flags] extra compiler flags
+ * @param {string} label @param {string[]} files
+ * @param {{ module: string, types: string, flags?: string[] }} options compiler module, `--types`, and extra compiler flags
  */
-const compile = (label, files, module, types, flags = []) =>
+const compile = (label, files, { flags = [], module, types }) =>
   checks.push({
-    label,
     arguments_: [
       "--no-install",
       "tsc",
@@ -92,6 +97,7 @@ const compile = (label, files, module, types, flags = []) =>
       types,
       ...files,
     ],
+    label,
   });
 
 /**
@@ -100,29 +106,23 @@ const compile = (label, files, module, types, flags = []) =>
  */
 const runChecks = async () => {
   const limit = Math.min(4, availableParallelism());
+  /** @type {string[]} */
   const failed = [];
   let next = 0;
+  /** Take the next queued check, run it, and repeat until none is left. */
   const worker = async () => {
-    while (next < checks.length) {
-      const { label, arguments_ } = checks[next];
-      next += 1;
-      const output = await new Promise((resolve) => {
-        execFile(
-          "npx",
-          arguments_,
-          { cwd: temporary, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-          (error, stdout, stderr) =>
-            resolve(
-              error === null ? undefined : `${stdout}${stderr}${error.message}`,
-            ),
-        );
-      });
-      if (output === undefined) console.log(`OK    ${label}`);
-      else failed.push(`FAIL  ${label}\n${output}`);
-    }
+    const check = checks[next];
+    if (check === undefined) return;
+    next += 1;
+    const output = await runCheck(check.arguments_);
+    if (output === undefined) console.info(`OK    ${check.label}`);
+    else failed.push(`FAIL  ${check.label}\n${output}`);
+    await worker();
   };
   await Promise.all(Array.from({ length: limit }, worker));
-  for (const failure of failed) console.error(failure);
+  failed.forEach((failure) => {
+    console.error(failure);
+  });
   if (failed.length > 0) {
     throw new Error(
       `${String(failed.length)} of ${String(checks.length)} package checks failed`,
@@ -130,8 +130,31 @@ const runChecks = async () => {
   }
 };
 
+/**
+ * Run one check with `npx` in the consumer project.
+ * @param {string[]} arguments_
+ * @returns {Promise<string | undefined>} The output of a failed check, or undefined when it passes.
+ */
+const runCheck = (arguments_) =>
+  new Promise((resolve) => {
+    execFile(
+      "npx",
+      arguments_,
+      { cwd: temporary, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        resolve(
+          error === null ? undefined : `${stdout}${stderr}${error.message}`,
+        );
+      },
+    );
+  });
+
 try {
-  run("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", temporary], root);
+  run(
+    "npm",
+    ["pack", "--silent", "--ignore-scripts", "--pack-destination", temporary],
+    root,
+  );
   const tarball = readdirSync(temporary).find((file) => file.endsWith(".tgz"));
   if (tarball === undefined) throw new Error("npm pack produced no tarball");
   writeFileSync(
@@ -146,7 +169,10 @@ try {
   );
   // No lockfile here, so the repo's release-age gate (its pnpm-workspace.yaml) keeps
   // floating transitive dependencies off releases younger than the repo allows.
-  copyFileSync(join(root, "pnpm-workspace.yaml"), join(temporary, "pnpm-workspace.yaml"));
+  copyFileSync(
+    join(root, "pnpm-workspace.yaml"),
+    join(temporary, "pnpm-workspace.yaml"),
+  );
   run("pnpm", [
     "add",
     "--ignore-scripts",
@@ -165,7 +191,9 @@ try {
   // Docs contract on the installed package, then the README examples in a stub host.
   const packageDirectory = join(temporary, "node_modules", metadata.name);
   const examples = checkDocumentation(packageDirectory, temporary);
-  console.log(`OK    docs contract (${String(examples.length)} README ts examples)`);
+  console.info(
+    `OK    docs contract (${String(examples.length)} README ts examples)`,
+  );
   const hostFiles = writeHost(
     temporary,
     convexHost(packageDirectory, examples),
@@ -213,21 +241,22 @@ test("a failing send is retried and ends failed after maxAttempts", async () => 
   compile(
     "README examples type-check against the installed dist",
     readmeFiles,
-    "ESNext",
-    "vite/client,node",
+    { module: "ESNext", types: "vite/client,node" },
   );
   // Hosts with exactOptionalPropertyTypes must be able to copy the examples too.
   compile(
     "README examples type-check under exactOptionalPropertyTypes",
     readmeFiles,
-    "ESNext",
-    "vite/client,node",
-    ["--exactOptionalPropertyTypes"],
+    {
+      flags: ["--exactOptionalPropertyTypes"],
+      module: "ESNext",
+      types: "vite/client,node",
+    },
   );
   // The README's own vitest.config.mts runs its test example and the failure path.
   checks.push({
-    label: "README test example and failure path pass",
     arguments_: ["--no-install", "vitest", "run"],
+    label: "README test example and failure path pass",
   });
 
   // Every typed entry point resolves for a NodeNext consumer too.
@@ -249,7 +278,10 @@ const bare: BareComponentApi = component;
 void client; void bare; void createJmapSender; void createSmtpSender;
 `,
   );
-  compile("typed entry points resolve for NodeNext", ["consumer.ts"], "NodeNext", "node");
+  compile("typed entry points resolve for NodeNext", ["consumer.ts"], {
+    module: "NodeNext",
+    types: "node",
+  });
   // The shipped test helper is TypeScript source: it must compile for both resolutions.
   writeFileSync(
     join(temporary, "registration.ts"),
@@ -262,8 +294,14 @@ const host = defineSchema({ unrelated: defineTable({ label: v.string() }) });
 register(convexTest(host, {}), "custom");
 `,
   );
-  compile("test helper compiles for Bundler", ["registration.ts"], "ESNext", "vite/client,node");
-  compile("test helper compiles for NodeNext", ["registration.ts"], "NodeNext", "node");
+  compile("test helper compiles for Bundler", ["registration.ts"], {
+    module: "ESNext",
+    types: "vite/client,node",
+  });
+  compile("test helper compiles for NodeNext", ["registration.ts"], {
+    module: "NodeNext",
+    types: "node",
+  });
   // A strict host (exactOptionalPropertyTypes) returns client views straight from a
   // query whose `returns` validator declares the optional fields as v.optional(...).
   writeFileSync(
@@ -335,10 +373,20 @@ export const previewMail = action({
 `,
   );
   const exact = ["--exactOptionalPropertyTypes"];
-  compile("strict host under exactOptionalPropertyTypes (Bundler)", ["strict-host.ts"], "ESNext", "node", exact);
-  compile("strict host under exactOptionalPropertyTypes (NodeNext)", ["strict-host.ts"], "NodeNext", "node", exact);
+  compile(
+    "strict host under exactOptionalPropertyTypes (Bundler)",
+    ["strict-host.ts"],
+    { flags: exact, module: "ESNext", types: "node" },
+  );
+  compile(
+    "strict host under exactOptionalPropertyTypes (NodeNext)",
+    ["strict-host.ts"],
+    { flags: exact, module: "NodeNext", types: "node" },
+  );
   await runChecks();
-  console.log("OK    package test: docs contract, README examples, typed entry points");
+  console.info(
+    "OK    package test: docs contract, README examples, typed entry points",
+  );
 } finally {
   rmSync(temporary, { force: true, recursive: true });
 }

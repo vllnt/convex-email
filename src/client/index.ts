@@ -5,6 +5,9 @@ import type {
   PaginationOptions,
   PaginationResult,
 } from "convex/server";
+
+import { DEFAULT_MAX_ATTEMPTS, DEFAULT_PRUNE_BATCH } from "../shared.js";
+
 import type {
   EmailOptions,
   EnqueueOptions,
@@ -14,7 +17,6 @@ import type {
   MessageView,
   Parser,
 } from "./types.js";
-import { DEFAULT_MAX_ATTEMPTS, DEFAULT_PRUNE_BATCH } from "../shared.js";
 
 /**
  * The component's raw message view, before the client narrows the opaque host
@@ -22,19 +24,19 @@ import { DEFAULT_MAX_ATTEMPTS, DEFAULT_PRUNE_BATCH } from "../shared.js";
  * validator over it at its typed boundary.
  */
 type RawView = {
-  messageId: string;
-  to: string;
-  from: string;
-  transport: string;
-  status: MessageStatus;
-  payload?: unknown;
-  subjectRef?: string;
-  idempotencyKey?: string;
-  providerId?: string;
   attempts: number;
-  maxAttempts: number;
-  error?: string;
   createdAt: number;
+  error?: string;
+  from: string;
+  idempotencyKey?: string;
+  maxAttempts: number;
+  messageId: string;
+  payload?: unknown;
+  providerId?: string;
+  status: MessageStatus;
+  subjectRef?: string;
+  to: string;
+  transport: string;
   updatedAt: number;
 };
 
@@ -43,22 +45,29 @@ type RawView = {
  * `components.email`. The host's stored `payload` is opaque here (`unknown`); the
  * {@link Email} client narrows it at its own typed boundary.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface EmailComponent {
   mutations: {
     enqueue: FunctionReference<
       "mutation",
       "internal",
       {
-        messageId: string;
-        to: string;
         from: string;
-        transport: string;
-        payload?: unknown;
-        subjectRef?: string;
         idempotencyKey?: string;
         maxAttempts: number;
+        messageId: string;
+        payload?: unknown;
+        subjectRef?: string;
+        to: string;
+        transport: string;
       },
-      { messageId: string; deduplicated: boolean }
+      { deduplicated: boolean; messageId: string }
+    >;
+    markFailed: FunctionReference<
+      "mutation",
+      "internal",
+      { error?: string; messageId: string },
+      { retried: boolean; status: "failed" | "queued" }
     >;
     markSending: FunctionReference<
       "mutation",
@@ -72,16 +81,10 @@ export interface EmailComponent {
       { messageId: string; providerId?: string },
       null
     >;
-    markFailed: FunctionReference<
-      "mutation",
-      "internal",
-      { messageId: string; error?: string },
-      { status: "queued" | "failed"; retried: boolean }
-    >;
     prune: FunctionReference<
       "mutation",
       "internal",
-      { before?: number; batch: number },
+      { batch: number; before?: number },
       number
     >;
   };
@@ -90,25 +93,29 @@ export interface EmailComponent {
       "query",
       "internal",
       { messageId: string },
-      RawView | null
+      null | RawView
     >;
     listByStatus: FunctionReference<
       "query",
       "internal",
-      { status: MessageStatus; paginationOpts: PaginationOptions },
+      { paginationOpts: PaginationOptions; status: MessageStatus },
       PaginationResult<RawView>
     >;
   };
 }
 
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 interface RunQueryCtx {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name is emitted into the published .d.ts
   runQuery<Q extends FunctionReference<"query", "internal">>(
     reference: Q,
     args: FunctionArgs<Q>,
   ): Promise<FunctionReturnType<Q>>;
 }
 
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 interface RunMutationCtx {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name is emitted into the published .d.ts
   runMutation<M extends FunctionReference<"mutation", "internal">>(
     reference: M,
     args: FunctionArgs<M>,
@@ -177,8 +184,10 @@ export class Email<TPayload = unknown> {
     return {
       messageId: raw.messageId,
       to: raw.to,
+      // eslint-disable-next-line perfectionist/sort-objects -- callers get this view with its key order from main (Object.keys, JSON.stringify)
       from: raw.from,
       transport: raw.transport,
+      // eslint-disable-next-line perfectionist/sort-objects -- callers get this view with its key order from main (Object.keys, JSON.stringify)
       status: raw.status,
       ...(raw.payload === undefined
         ? {}
@@ -196,6 +205,7 @@ export class Email<TPayload = unknown> {
     };
   }
 
+  // eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published .d.ts, which this change keeps identical
   /**
    * Enqueue an outbound message and return its id immediately. `messageId` is
    * host-supplied and must be unique; `to`/`from` are opaque addresses;
@@ -207,18 +217,20 @@ export class Email<TPayload = unknown> {
    * `idempotencyKey` or `subjectRef` over 512 and a `to` or `from` over 4096
    * UTF-16 code units, as JavaScript `length` counts them.
    */
+  // eslint-disable-next-line max-params -- published positional signature; an options object waits for the next major
   enqueue(
     ctx: RunMutationCtx,
     messageId: string,
     to: string,
     from: string,
     transport: string,
+    // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts and named in its docs
     opts: EnqueueOptions<TPayload> = {},
   ): Promise<EnqueueResult> {
     return ctx.runMutation(this.component.mutations.enqueue, {
+      from,
       messageId,
       to,
-      from,
       transport,
       ...(opts.payload === undefined
         ? {}
@@ -236,7 +248,10 @@ export class Email<TPayload = unknown> {
    * `attempts`). Returns the new attempt count. Rejects a missing id, a terminal
    * message, and an already-`sending` message (claimed by another sender).
    */
-  markSending(ctx: RunMutationCtx, messageId: string): Promise<{ attempts: number }> {
+  markSending(
+    ctx: RunMutationCtx,
+    messageId: string,
+  ): Promise<{ attempts: number }> {
     return ctx.runMutation(this.component.mutations.markSending, { messageId });
   }
 
@@ -249,6 +264,7 @@ export class Email<TPayload = unknown> {
   markSent(
     ctx: RunMutationCtx,
     messageId: string,
+    // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts and named in its docs
     opts: { providerId?: string } = {},
   ): Promise<null> {
     return ctx.runMutation(this.component.mutations.markSent, {
@@ -267,6 +283,7 @@ export class Email<TPayload = unknown> {
   markFailed(
     ctx: RunMutationCtx,
     messageId: string,
+    // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts and named in its docs
     opts: { error?: string } = {},
   ): Promise<MarkFailedResult> {
     return ctx.runMutation(this.component.mutations.markFailed, {
@@ -281,6 +298,7 @@ export class Email<TPayload = unknown> {
     messageId: string,
   ): Promise<MessageView<TPayload> | null> {
     const raw = await ctx.runQuery(this.component.queries.get, { messageId });
+    // eslint-disable-next-line unicorn/no-null -- the published return type is `| null`
     return raw === null ? null : this.view(raw);
   }
 
@@ -294,8 +312,8 @@ export class Email<TPayload = unknown> {
     paginationOpts: PaginationOptions,
   ): Promise<PaginationResult<MessageView<TPayload>>> {
     const result = await ctx.runQuery(this.component.queries.listByStatus, {
-      status,
       paginationOpts,
+      status,
     });
     return { ...result, page: result.page.map((raw) => this.view(raw)) };
   }
@@ -308,7 +326,8 @@ export class Email<TPayload = unknown> {
    */
   prune(
     ctx: RunMutationCtx,
-    opts: { before?: number; batch?: number } = {},
+    // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts and named in its docs
+    opts: { batch?: number; before?: number } = {},
   ): Promise<number> {
     return ctx.runMutation(this.component.mutations.prune, {
       ...(opts.before === undefined ? {} : { before: opts.before }),
@@ -317,12 +336,12 @@ export class Email<TPayload = unknown> {
   }
 }
 
-export type {
-  EmailOptions,
-  EnqueueOptions,
-  EnqueueResult,
-  MarkFailedResult,
-  MessageStatus,
-  MessageView,
-  Parser,
-};
+export {
+  type EmailOptions,
+  type EnqueueOptions,
+  type EnqueueResult,
+  type MarkFailedResult,
+  type MessageStatus,
+  type MessageView,
+  type Parser,
+} from "./types.js";

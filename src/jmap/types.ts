@@ -14,23 +14,25 @@
  */
 
 /** The minimal `Response` subset {@link JmapFetch} resolves with. */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface JmapResponse {
+  /** Parse the response body as JSON. */
+  json(): Promise<unknown>;
   /** Whether the HTTP status is in the 2xx range. */
   ok: boolean;
   /** The HTTP status code. */
   status: number;
-  /** Parse the response body as JSON. */
-  json(): Promise<unknown>;
 }
 
 /** The minimal `RequestInit` subset the adapter passes to {@link JmapFetch}. */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface JmapRequestInit {
-  /** HTTP method (`"GET"` for session discovery, `"POST"` for the JMAP API). */
-  method: string;
-  /** Request headers — always carries `Authorization` and (for POST) `Content-Type`. */
-  headers: Record<string, string>;
   /** The JSON request body (POST only). */
   body?: string;
+  /** Request headers — always carries `Authorization` and (for POST) `Content-Type`. */
+  headers: Record<string, string>;
+  /** HTTP method (`"GET"` for session discovery, `"POST"` for the JMAP API). */
+  method: string;
 }
 
 /**
@@ -49,19 +51,20 @@ export type JmapFetch = (
  * Host-supplied, or produced by {@link discoverJmapSession}. Generic over any
  * JMAP server: Stalwart is one configured endpoint, never baked in.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface JmapConfig {
-  /** The JMAP API endpoint the method calls POST to (the session's `apiUrl`, e.g. `https://mail.example.com/jmap`). */
-  endpoint: string;
-  /** The bearer access token (a secret — keep it server-side; never ships to a client). */
-  token: string;
   /** The JMAP account id that owns the mailbox/identity (the `urn:ietf:params:jmap:mail` primary account). */
   accountId: string;
+  /** The JMAP API endpoint the method calls POST to (the session's `apiUrl`, e.g. `https://mail.example.com/jmap`). */
+  endpoint: string;
+  /** Default `From` address used when a {@link JmapMessage} omits `from`. */
+  from?: string;
   /** The sending identity id (an `Identity` whose address matches `from`). */
   identityId: string;
   /** The mailbox the sent copy is filed in (typically the Sent mailbox; a JMAP `Email` must belong to a mailbox). */
   mailboxId: string;
-  /** Default `From` address used when a {@link JmapMessage} omits `from`. */
-  from?: string;
+  /** The bearer access token (a secret — keep it server-side; never ships to a client). */
+  token: string;
 }
 
 /**
@@ -70,22 +73,23 @@ export interface JmapConfig {
  * component's storage shape — the host maps a stored payload onto it. Identical
  * shape to the SMTP adapter's message so a host can target either transport.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface JmapMessage {
-  /** The recipient address (one address or a comma-separated list). Bare
-   * addresses and `Name <address>` entries both work, as with the SMTP adapter. */
-  to: string;
   /** The sender address (bare or `Name <address>`); falls back to {@link JmapConfig.from} when omitted. */
   from?: string | undefined;
-  /** The message subject line. */
-  subject?: string | undefined;
-  /** The plain-text body. At least one of `text`/`html` should be set. */
-  text?: string | undefined;
+  /** Optional extra headers (host-supplied, set as JMAP `header:Name:asText` properties). */
+  headers?: Record<string, string> | undefined;
   /** The HTML body. At least one of `text`/`html` should be set. */
   html?: string | undefined;
   /** Optional `Reply-To` address. */
   replyTo?: string | undefined;
-  /** Optional extra headers (host-supplied, set as JMAP `header:Name:asText` properties). */
-  headers?: Record<string, string> | undefined;
+  /** The message subject line. */
+  subject?: string | undefined;
+  /** The plain-text body. At least one of `text`/`html` should be set. */
+  text?: string | undefined;
+  /** The recipient address (one address or a comma-separated list). Bare
+   * addresses and `Name <address>` entries both work, as with the SMTP adapter. */
+  to: string;
 }
 
 /**
@@ -93,11 +97,12 @@ export interface JmapMessage {
  * `EmailSubmission` id (store it as the queue's `providerId` on `markSent`);
  * `emailId` is the created `Email` object id.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface JmapSendResult {
-  /** The `EmailSubmission` id (or the `Email` id if the server returned no submission id) — store as the queue `providerId`. */
-  messageId: string;
   /** The created `Email` object id. */
   emailId: string;
+  /** The `EmailSubmission` id (or the `Email` id if the server returned no submission id) — store as the queue `providerId`. */
+  messageId: string;
 }
 
 /**
@@ -108,11 +113,12 @@ export interface JmapSendResult {
 export type JmapSender = (message: JmapMessage) => Promise<JmapSendResult>;
 
 /** Options for {@link discoverJmapSession} — resolve a {@link JmapConfig} from a JMAP session. */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface JmapDiscoverOptions {
+  /** Pick the sending identity whose address matches this `from` (bare or `Name <address>`); otherwise the first identity is used (and becomes the config default `from`). */
+  from?: string;
   /** The JMAP session resource URL (e.g. `https://mail.example.com/.well-known/jmap`). */
   sessionUrl: string;
   /** The bearer access token. */
   token: string;
-  /** Pick the sending identity whose address matches this `from` (bare or `Name <address>`); otherwise the first identity is used (and becomes the config default `from`). */
-  from?: string;
 }

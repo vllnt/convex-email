@@ -1,3 +1,4 @@
+import console from "node:console";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,57 +21,76 @@ import {
 const NAME = "@fixture/pkg";
 const SHORT = "pkg";
 const REPOSITORY = "https://github.com/example/pkg";
-const DESCRIPTION = "TypeScript Convex component fixture for the documentation contract test.";
+const DESCRIPTION =
+  "TypeScript Convex component fixture for the documentation contract test.";
 const PAGE = `https://oss.vllnt.com/packages/${SHORT}`;
 const FENCE = "```";
 
 /** @param {string[]} rows */
 const lines = (rows) => `${rows.join("\n")}\n`;
 
-const README_SECTIONS = {
-  "For coding agents": "Read `docs/API.md` in the installed package first.",
-  "When to use": lines([
-    "- Use it when you test the documentation contract.",
-    "- Use it when you need a fixture.",
-    "- Do not use it when you ship code: use `@example/real`.",
-  ]),
-  Install: lines([`${FENCE}bash`, `pnpm add ${NAME}`, FENCE]),
-  "Quick start": lines([
-    `${FENCE}ts`,
-    "// convex/run.ts",
-    `import { Client } from "${NAME}";`,
-    "",
-    "new Client().run();",
-    FENCE,
-  ]),
-  API: lines([
-    "| Export | What it does |",
-    "| --- | --- |",
-    "| [`Client`](docs/API.md#client) | Client |",
-    "| [`run()`](docs/API.md#run) | Run |",
-    "| [`Options`](docs/API.md#options) | Options |",
-  ]),
-  "Common tasks": "See [Quick start](#quick-start).",
-  "Errors and fixes": lines([
-    "| Code | Message |",
-    "| --- | --- |",
-    "| `BAD_INPUT` | `input <name> must not be empty` |",
-    "",
-    "Plain errors: `fixture: broken`.",
-  ]),
-  "Limits and gotchas": "- None beyond the API reference.",
-  Compatibility: "- Peer dependency: `convex`.",
-  Testing: "Not applicable: the fixture has no tests.",
-  Security: "Not applicable.",
-  "Related packages": "None.",
-  Contributing: "See the repository.",
-  Links: links(SHORT, REPOSITORY),
-  License: "MIT. See [LICENSE](LICENSE).",
-};
+/**
+ * The README sections of a fixture that passes, in README order.
+ *
+ * @typedef {[name: string, body: string]} Section
+ * @type {Section[]}
+ */
+const README_SECTIONS = [
+  ["For coding agents", "Read `docs/API.md` in the installed package first."],
+  [
+    "When to use",
+    lines([
+      "- Use it when you test the documentation contract.",
+      "- Use it when you need a fixture.",
+      "- Do not use it when you ship code: use `@example/real`.",
+    ]),
+  ],
+  ["Install", lines([`${FENCE}bash`, `pnpm add ${NAME}`, FENCE])],
+  [
+    "Quick start",
+    lines([
+      `${FENCE}ts`,
+      "// convex/run.ts",
+      `import { Client } from "${NAME}";`,
+      "",
+      "new Client().run();",
+      FENCE,
+    ]),
+  ],
+  [
+    "API",
+    lines([
+      "| Export | What it does |",
+      "| --- | --- |",
+      "| [`Client`](docs/API.md#client) | Client |",
+      "| [`run()`](docs/API.md#run) | Run |",
+      "| [`Options`](docs/API.md#options) | Options |",
+    ]),
+  ],
+  ["Common tasks", "See [Quick start](#quick-start)."],
+  [
+    "Errors and fixes",
+    lines([
+      "| Code | Message |",
+      "| --- | --- |",
+      "| `BAD_INPUT` | `input <name> must not be empty` |",
+      "",
+      "Plain errors: `fixture: broken`.",
+    ]),
+  ],
+  ["Limits and gotchas", "- None beyond the API reference."],
+  ["Compatibility", "- Peer dependency: `convex`."],
+  ["Testing", "Not applicable: the fixture has no tests."],
+  ["Security", "Not applicable."],
+  ["Related packages", "None."],
+  ["Contributing", "See the repository."],
+  ["Links", links(SHORT, REPOSITORY)],
+  ["License", "MIT. See [LICENSE](LICENSE)."],
+];
 
-/** @param {Record<string, string>} parts */
-const readme = (parts) =>
-  `# ${NAME}\n\n${DESCRIPTION}\n\n${Object.entries(parts)
+/** @param {Section[]} sections */
+const readme = (sections) =>
+  `# ${NAME}\n\n${DESCRIPTION}\n\n${sections
     .map(([name, body]) => `## ${name}\n\n${body.trimEnd()}\n`)
     .join("\n")}\n${footer(SHORT)}`;
 
@@ -122,32 +142,37 @@ const TYPES = lines([
 
 const SOURCE = lines([
   'import { ConvexError } from "convex/values";',
-  "/** Throws. Example in a comment does not count: throw new Error(\"comment\"). */",
+  '/** Throws. Example in a comment does not count: throw new Error("comment"). */',
   "export function fail(name: string, broken: boolean): never {",
   '  if (broken) throw new Error("fixture: broken");',
   '  throw new ConvexError({ code: "BAD_INPUT", message: `input ${name} must not be empty` });',
   "}",
 ]);
 
-/** The files of a fixture that passes, keyed by package-relative path. */
+/**
+ * The files of a fixture that passes, keyed by package-relative path.
+ *
+ * @returns {Record<string, string>} The fixture files.
+ */
 const complete = () => ({
+  "CHANGELOG.md": "# Changelog\n",
+  "dist/index.d.ts": TYPES,
+  "docs/API.md": API,
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- the keys are file paths, and LICENSE is the real file name
+  LICENSE: "MIT\n",
+  "llms.txt": LLMS,
   "package.json": JSON.stringify({
-    name: NAME,
-    version: "1.0.0",
     description: DESCRIPTION,
-    keywords: ["a", "b", "c", "d", "e", "f", "g", "h"],
-    repository: { type: "git", url: `${REPOSITORY}.git` },
     exports: {
-      "./package.json": "./package.json",
       ".": { types: "./dist/index.d.ts" },
+      "./package.json": "./package.json",
     },
+    keywords: ["a", "b", "c", "d", "e", "f", "g", "h"],
+    name: NAME,
+    repository: { type: "git", url: `${REPOSITORY}.git` },
+    version: "1.0.0",
   }),
   "README.md": readme(README_SECTIONS),
-  "llms.txt": LLMS,
-  "CHANGELOG.md": "# Changelog\n",
-  LICENSE: "MIT\n",
-  "docs/API.md": API,
-  "dist/index.d.ts": TYPES,
   "src/fail.ts": SOURCE,
 });
 
@@ -164,13 +189,13 @@ function run(files) {
   counter += 1;
   const consumer = join(workspace, `case-${String(counter)}`);
   const installed = join(consumer, "node_modules", NAME);
-  for (const [path, text] of Object.entries(files)) {
+  Object.entries(files).forEach(([path, text]) => {
     mkdirSync(dirname(join(installed, path)), { recursive: true });
     writeFileSync(join(installed, path), text);
-  }
+  });
   try {
     checkDocumentation(installed, consumer);
-    return undefined;
+    return;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -187,9 +212,9 @@ function expect(name, files, fragment) {
   const ok =
     fragment === undefined
       ? message === undefined
-      : message !== undefined && message.includes(fragment);
+      : message?.includes(fragment) === true;
   if (ok) {
-    console.log(`OK    ${name}`);
+    console.info(`OK    ${name}`);
     return;
   }
   failures += 1;
@@ -198,12 +223,33 @@ function expect(name, files, fragment) {
   );
 }
 
-/** @param {Record<string, string>} parts */
-const withReadme = (parts) => ({ ...complete(), "README.md": readme(parts) });
+/** @param {Section[]} sections */
+const withReadme = (sections) => ({
+  ...complete(),
+  "README.md": readme(sections),
+});
+/**
+ * The body of one fixture section.
+ *
+ * @param {string} name - Section name.
+ * @returns {string} The section body.
+ */
+const section = (name) =>
+  README_SECTIONS.find(([title]) => title === name)?.[1] ?? "";
+/**
+ * The sections with one body replaced, in the same order.
+ *
+ * @param {string} name - Section to change.
+ * @param {string} body - Its new body.
+ * @param {Section[]} [sections] - Sections to change; the fixture's by default.
+ * @returns {Section[]} The changed sections.
+ */
+const withSection = (name, body, sections = README_SECTIONS) =>
+  sections.map(([title, text]) => [title, title === name ? body : text]);
 /** @param {string} from @param {string} to @param {string} [file] */
 const replace = (from, to, file = "README.md") => {
   const files = complete();
-  const text = files[file];
+  const text = files[file] ?? "";
   if (!text.includes(from)) throw new Error(`fixture lacks ${from}`);
   return { ...files, [file]: text.replace(from, to) };
 };
@@ -211,26 +257,33 @@ const replace = (from, to, file = "README.md") => {
 try {
   expect("complete fixture passes", complete());
 
-  const { "Common tasks": _tasks, ...missing } = README_SECTIONS;
-  expect("missing section fails", withReadme(missing), "sections must be SECTIONS, in order");
-  const { API: api, "Quick start": quick, ...rest } = README_SECTIONS;
-  const swapped = {
-    "For coding agents": rest["For coding agents"],
-    "When to use": rest["When to use"],
-    Install: rest.Install,
-    API: api,
-    "Quick start": quick,
-    ...rest,
-  };
-  expect("sections out of order fail", withReadme(swapped), "sections must be SECTIONS, in order");
+  const missing = README_SECTIONS.filter(([name]) => name !== "Common tasks");
+  expect(
+    "missing section fails",
+    withReadme(missing),
+    "sections must be SECTIONS, in order",
+  );
+  // API moved above Quick start; every other section keeps its place.
+  const quick = README_SECTIONS.findIndex(([name]) => name === "Quick start");
+  const api = README_SECTIONS.findIndex(([name]) => name === "API");
+  const swapped = README_SECTIONS.map((entry, index) => {
+    if (index === quick) return README_SECTIONS[api] ?? entry;
+    if (index === api) return README_SECTIONS[quick] ?? entry;
+    return entry;
+  });
+  expect(
+    "sections out of order fail",
+    withReadme(swapped),
+    "sections must be SECTIONS, in order",
+  );
   expect(
     "empty section fails",
-    withReadme({ ...README_SECTIONS, Security: "" }),
+    withReadme(withSection("Security", "")),
     "section Security is empty",
   );
   expect(
     "agent note over 3 lines fails",
-    withReadme({ ...README_SECTIONS, "For coding agents": "a\nb\nc\nd" }),
+    withReadme(withSection("For coding agents", "a\nb\nc\nd")),
     "3 lines at most",
   );
   expect(
@@ -255,24 +308,31 @@ try {
   );
   expect(
     "install below line 40 fails",
-    withReadme({
-      ...README_SECTIONS,
-      "For coding agents": "x",
-      "When to use": `${README_SECTIONS["When to use"]}${"Note.\n".repeat(40)}`,
-    }),
+    withReadme(
+      withSection(
+        "When to use",
+        `${section("When to use")}${"Note.\n".repeat(40)}`,
+        withSection("For coding agents", "x"),
+      ),
+    ),
     "install near the top",
   );
   expect(
     "badge above Quick start fails",
-    withReadme({
-      ...README_SECTIONS,
-      Install: `${README_SECTIONS.Install}\n![npm version](https://img.shields.io/npm/v/x.svg)\n`,
-    }),
+    withReadme(
+      withSection(
+        "Install",
+        `${section("Install")}\n![npm version](https://img.shields.io/npm/v/x.svg)\n`,
+      ),
+    ),
     "badges go below Quick start",
   );
   expect(
     "code block without a language fails",
-    replace("Not applicable: the fixture has no tests.", `${FENCE}\npnpm test\n${FENCE}`),
+    replace(
+      "Not applicable: the fixture has no tests.",
+      `${FENCE}\npnpm test\n${FENCE}`,
+    ),
     "has no language",
   );
   expect(
@@ -282,7 +342,7 @@ try {
   );
   expect(
     "ts example with a ... gap fails",
-    replace('new Client().run();', "new Client().run();\n// ..."),
+    replace("new Client().run();", "new Client().run();\n// ..."),
     "has a ... gap",
   );
   expect(
@@ -297,12 +357,18 @@ try {
   );
   expect(
     "broken anchor fails",
-    replace("See [Quick start](#quick-start).", "See [x](docs/API.md#nowhere)."),
+    replace(
+      "See [Quick start](#quick-start).",
+      "See [x](docs/API.md#nowhere).",
+    ),
     "has no such anchor",
   );
   expect(
     "link syntax inside code is ignored",
-    replace("See [Quick start](#quick-start).", "See [Quick start](#quick-start) and `[x](./missing.md)`."),
+    replace(
+      "See [Quick start](#quick-start).",
+      "See [Quick start](#quick-start) and `[x](./missing.md)`.",
+    ),
   );
   expect(
     "export missing from the README API table fails",
@@ -318,10 +384,15 @@ try {
     "export without a docs/API.md heading fails",
     {
       ...replace("### `Options`\n", "", "docs/API.md"),
-      "README.md": readme({
-        ...README_SECTIONS,
-        API: README_SECTIONS.API.replace("[`Options`](docs/API.md#options)", "`Options`"),
-      }),
+      "README.md": readme(
+        withSection(
+          "API",
+          section("API").replace(
+            "[`Options`](docs/API.md#options)",
+            "`Options`",
+          ),
+        ),
+      ),
     },
     "docs/API.md lacks a Options heading",
   );
@@ -357,17 +428,27 @@ try {
   );
   expect(
     "changed Links block fails",
-    replace("- Sponsor: [GitHub Sponsors](https://github.com/sponsors/bntvllnt)", "- Sponsor: none"),
+    replace(
+      "- Sponsor: [GitHub Sponsors](https://github.com/sponsors/bntvllnt)",
+      "- Sponsor: none",
+    ),
     "README Links: the shared block",
   );
   expect(
     "changed footer fails",
-    replace("Built by [bntvllnt](https://bntvllnt.com)\n", "Built by someone\n"),
+    replace(
+      "Built by [bntvllnt](https://bntvllnt.com)\n",
+      "Built by someone\n",
+    ),
     "README ends with the vllnt footer",
   );
   expect(
     "llms.txt without the Ecosystem block at the end fails",
-    replace("- [Author](https://bntvllnt.com)\n", "- [Author](https://bntvllnt.com)\n\nMore.\n", "llms.txt"),
+    replace(
+      "- [Author](https://bntvllnt.com)\n",
+      "- [Author](https://bntvllnt.com)\n\nMore.\n",
+      "llms.txt",
+    ),
     "llms.txt: ends with Ecosystem",
   );
   expect(
@@ -377,12 +458,20 @@ try {
   );
   expect(
     "retired vllnt domain in a shipped file fails",
-    replace("# Changelog\n", `# Changelog\n\nSee ${["vllnt", "ai"].join(".")}.\n`, "CHANGELOG.md"),
+    replace(
+      "# Changelog\n",
+      `# Changelog\n\nSee ${["vllnt", "ai"].join(".")}.\n`,
+      "CHANGELOG.md",
+    ),
     "mentions the retired vllnt domain",
   );
   expect(
     "description over 160 characters fails",
-    replace(DESCRIPTION, `${DESCRIPTION}${" padding".repeat(20)}`, "package.json"),
+    replace(
+      DESCRIPTION,
+      `${DESCRIPTION}${" padding".repeat(20)}`,
+      "package.json",
+    ),
     "description: 160 characters at most",
   );
   expect(
@@ -398,5 +487,5 @@ if (failures > 0) {
   console.error(`FAILED ${String(failures)} test-check-documentation case(s)`);
   process.exitCode = 1;
 } else {
-  console.log("OK    test-check-documentation.mjs");
+  console.info("OK    test-check-documentation.mjs");
 }

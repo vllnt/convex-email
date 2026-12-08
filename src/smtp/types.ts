@@ -11,7 +11,20 @@
  * server. Host-supplied; mirrors the subset of nodemailer's transport options
  * this adapter drives.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface SmtpConfig {
+  /** SMTP AUTH credentials. Omit for an unauthenticated relay (e.g. a localhost MTA). */
+  auth?: {
+    /** SMTP AUTH password (a secret — keep it server-side; never ships to a client). */
+    pass: string;
+    /** SMTP AUTH username. */
+    user: string;
+  };
+  /**
+   * Default `From` address used when a {@link SmtpMessage} omits `from`. The host
+   * supplies the opaque address; the adapter never invents one.
+   */
+  from?: string;
   /** SMTP server hostname (e.g. `"smtp.example.com"`, a Stalwart host, a Postfix relay). */
   host: string;
   /** SMTP server port (commonly 465 for implicit TLS, 587 for STARTTLS, 25 for relay). */
@@ -22,18 +35,6 @@ export interface SmtpConfig {
    * when the port is 465, else `false` — set it explicitly to be unambiguous.
    */
   secure?: boolean;
-  /** SMTP AUTH credentials. Omit for an unauthenticated relay (e.g. a localhost MTA). */
-  auth?: {
-    /** SMTP AUTH username. */
-    user: string;
-    /** SMTP AUTH password (a secret — keep it server-side; never ships to a client). */
-    pass: string;
-  };
-  /**
-   * Default `From` address used when a {@link SmtpMessage} omits `from`. The host
-   * supplies the opaque address; the adapter never invents one.
-   */
-  from?: string;
 }
 
 /**
@@ -41,21 +42,22 @@ export interface SmtpConfig {
  * stored fields (`to`/`from` plus the rendered body) without coupling to the
  * component's storage shape — the host maps a {@link MessageView} payload onto it.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface SmtpMessage {
-  /** The recipient address (one address or a comma-separated list). */
-  to: string;
   /** The sender address; falls back to {@link SmtpConfig.from} when omitted. */
   from?: string | undefined;
-  /** The message subject line. */
-  subject?: string | undefined;
-  /** The plain-text body. At least one of `text`/`html` should be set. */
-  text?: string | undefined;
+  /** Optional extra SMTP headers (host-supplied, opaque to the adapter). */
+  headers?: Record<string, string> | undefined;
   /** The HTML body. At least one of `text`/`html` should be set. */
   html?: string | undefined;
   /** Optional `Reply-To` address. */
   replyTo?: string | undefined;
-  /** Optional extra SMTP headers (host-supplied, opaque to the adapter). */
-  headers?: Record<string, string> | undefined;
+  /** The message subject line. */
+  subject?: string | undefined;
+  /** The plain-text body. At least one of `text`/`html` should be set. */
+  text?: string | undefined;
+  /** The recipient address (one address or a comma-separated list). */
+  to: string;
 }
 
 /**
@@ -63,6 +65,7 @@ export interface SmtpMessage {
  * The real implementation is a `nodemailer` transporter; a fake one satisfies the
  * same shape in tests, so the pure send logic is 100%-coverable with no network.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface SmtpTransport {
   /**
    * Dispatch one message. Returns the transport's own send result; `sendViaSmtp`
@@ -78,14 +81,15 @@ export interface SmtpTransport {
  * locally so the public surface stays dependency-free (no `@types/nodemailer` in
  * the published types).
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface SmtpMailOptions {
-  to: string;
   from: string;
-  subject?: string;
-  text?: string;
+  headers?: Record<string, string>;
   html?: string;
   replyTo?: string;
-  headers?: Record<string, string>;
+  subject?: string;
+  text?: string;
+  to: string;
 }
 
 /**
@@ -93,13 +97,14 @@ export interface SmtpMailOptions {
  * `SentMessageInfo` subset this adapter reads. `accepted`/`rejected` are address
  * lists; `messageId` is the SMTP message handle recorded as the queue's `providerId`.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface SmtpSendInfo {
+  /** Addresses the server accepted. */
+  accepted?: readonly (string | { address: string })[];
   /** The SMTP message id assigned by the server (recorded as `providerId`). */
   messageId?: string;
-  /** Addresses the server accepted. */
-  accepted?: ReadonlyArray<string | { address: string }>;
   /** Addresses the server rejected. */
-  rejected?: ReadonlyArray<string | { address: string }>;
+  rejected?: readonly (string | { address: string })[];
 }
 
 /**
@@ -107,11 +112,12 @@ export interface SmtpSendInfo {
  * own handle (store it as the queue's `providerId` on `markSent`); `accepted` /
  * `rejected` are flattened address lists.
  */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- interface vs type alias is part of the published .d.ts; changing it waits for the next major
 export interface SmtpSendResult {
-  /** The SMTP message handle, or `""` when the transport returned none. */
-  messageId: string;
   /** Addresses the server accepted. */
   accepted: string[];
+  /** The SMTP message handle, or `""` when the transport returned none. */
+  messageId: string;
   /** Addresses the server rejected (non-empty even on a resolved send is a partial failure). */
   rejected: string[];
 }

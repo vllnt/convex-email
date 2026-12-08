@@ -1,8 +1,10 @@
-import { convexTest } from "convex-test";
 import { componentsGeneric } from "convex/server";
+import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
-import hostSchema from "./schema";
+
 import { register } from "../../src/test";
+
+import hostSchema from "./schema";
 
 const hostModules = import.meta.glob("./**/*.ts");
 
@@ -30,13 +32,13 @@ test("register() mounts the component in a host-schema convexTest instance", asy
   }
 
   const enqueued = await t.mutation(enqueue, {
+    from: "no-reply@example.com",
+    maxAttempts: 3,
     messageId: "host-1",
     to: "user@example.com",
-    from: "no-reply@example.com",
     transport: "jmap",
-    maxAttempts: 3,
   });
-  expect(enqueued).toEqual({ messageId: "host-1", deduplicated: false });
+  expect(enqueued).toEqual({ deduplicated: false, messageId: "host-1" });
   const stored = await t.query(get, { messageId: "host-1" });
   expect(stored?.status).toBe("queued");
 

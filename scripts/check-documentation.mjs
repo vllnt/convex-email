@@ -376,10 +376,10 @@ const escapeRegExp = (text) => text.replaceAll(/[$()*+.?[\\\]^{|}]/gu, "\\$&");
  * @returns {{ message: RegExp, text: string } | undefined}
  */
 function literalPattern(node) {
-  if (node === undefined) return undefined;
+  if (node === undefined) return;
   const plain =
     ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
-  if (!plain && !ts.isTemplateExpression(node)) return undefined;
+  if (!plain && !ts.isTemplateExpression(node)) return;
   const parts = ts.isTemplateExpression(node)
     ? [node.head.text, ...node.templateSpans.map((span) => span.literal.text)]
     : [node.text];
@@ -397,55 +397,95 @@ function literalPattern(node) {
  * @returns {Thrown[]}
  */
 export function thrownErrors(installed) {
+  return filesUnder(join(installed, "src"))
+    .filter((file) => file.endsWith(".ts") && !file.includes("_generated"))
+    .flatMap((file) => thrownIn(file));
+}
+
+/**
+ * The errors one source file constructs, in source order (see {@link thrownErrors}).
+ * @param {string} file
+ * @returns {Thrown[]}
+ */
+function thrownIn(file) {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+  );
   /** @type {Thrown[]} */
   const found = [];
-  filesUnder(join(installed, "src"))
-    .filter((file) => file.endsWith(".ts") && !file.includes("_generated"))
-    .forEach((file) => {
-      const source = ts.createSourceFile(
-        file,
-        readFileSync(file, "utf8"),
-        ts.ScriptTarget.Latest,
-        true,
-      );
-      /** @param {ts.Node} node */
-      const visit = (node) => {
-        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
-          const kind = node.expression.text;
-          const [argument] = node.arguments ?? [];
-          if (kind === "Error" && ts.isThrowStatement(node.parent)) {
-            const pattern = literalPattern(argument);
-            assert.ok(pattern, `${file}: throw new Error needs a literal message`);
-            found.push({ file, ...pattern });
-          }
-          if (kind === "ConvexError" && argument && ts.isObjectLiteralExpression(argument)) {
-            /** @param {string} key */
-            const property = (key) =>
-              argument.properties.find(
-                (item) =>
-                  ts.isPropertyAssignment(item) &&
-                  ts.isIdentifier(item.name) &&
-                  item.name.text === key,
-              );
-            const code = property("code");
-            const message = property("message");
-            const codeText =
-              code && ts.isPropertyAssignment(code) && ts.isStringLiteral(code.initializer)
-                ? code.initializer.text
-                : undefined;
-            assert.ok(codeText, `${file}: ConvexError needs a literal code`);
-            const pattern = literalPattern(
-              message && ts.isPropertyAssignment(message) ? message.initializer : undefined,
-            );
-            assert.ok(pattern, `${file}: ConvexError ${codeText} needs a literal message`);
-            found.push({ code: codeText, file, ...pattern });
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(source);
-    });
+  /** @param {ts.Node} node */
+  const visit = (node) => {
+    const thrown = thrownAt(file, node);
+    if (thrown !== undefined) found.push(thrown);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
   return found;
+}
+
+/**
+ * The error a node constructs: a thrown `new Error(...)` or a `new
+ * ConvexError({ code, message })`. Undefined for any other node.
+ * @param {string} file
+ * @param {ts.Node} node
+ * @returns {Thrown | undefined}
+ */
+function thrownAt(file, node) {
+  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression)) return;
+  const kind = node.expression.text;
+  const [argument] = node.arguments ?? [];
+  if (kind === "Error" && ts.isThrowStatement(node.parent)) {
+    const pattern = literalPattern(argument);
+    assert.ok(pattern, `${file}: throw new Error needs a literal message`);
+    return { file, ...pattern };
+  }
+  if (
+    kind === "ConvexError" &&
+    argument &&
+    ts.isObjectLiteralExpression(argument)
+  ) {
+    return convexErrorAt(file, argument);
+  }
+  return;
+}
+
+/**
+ * The literal code and message of a `new ConvexError({ code, message })`.
+ * @param {string} file
+ * @param {ts.ObjectLiteralExpression} argument
+ * @returns {Thrown}
+ */
+function convexErrorAt(file, argument) {
+  /** @param {string} key */
+  const property = (key) =>
+    argument.properties.find(
+      (item) =>
+        ts.isPropertyAssignment(item) &&
+        ts.isIdentifier(item.name) &&
+        item.name.text === key,
+    );
+  const code = property("code");
+  const message = property("message");
+  const codeText =
+    code &&
+    ts.isPropertyAssignment(code) &&
+    ts.isStringLiteral(code.initializer)
+      ? code.initializer.text
+      : undefined;
+  assert.ok(codeText, `${file}: ConvexError needs a literal code`);
+  const pattern = literalPattern(
+    message && ts.isPropertyAssignment(message)
+      ? message.initializer
+      : undefined,
+  );
+  assert.ok(
+    pattern,
+    `${file}: ConvexError ${codeText} needs a literal message`,
+  );
+  return { code: codeText, file, ...pattern };
 }
 
 /** Every thrown error code and message is in the errors table and the reference. @param {string} installed @param {string} errors @param {string} reference */
@@ -454,10 +494,17 @@ function checkErrors(installed, errors, reference) {
   assert.ok(thrown.length > 0, "found no thrown errors; update the pattern");
   thrown.forEach(({ code, message, text }) => {
     if (code !== undefined) {
-      assert.ok(errors.includes(`\`${code}\``), `Errors and fixes lacks ${code}`);
+      assert.ok(
+        errors.includes(`\`${code}\``),
+        `Errors and fixes lacks ${code}`,
+      );
       assert.ok(reference.includes(`\`${code}\``), `docs/API.md lacks ${code}`);
     }
-    assert.match(errors, message, `Errors and fixes lacks the message "${text}"`);
+    assert.match(
+      errors,
+      message,
+      `Errors and fixes lacks the message "${text}"`,
+    );
     assert.match(reference, message, `docs/API.md lacks the message "${text}"`);
   });
 }
@@ -555,7 +602,7 @@ function checkIdentity(texts, parts, metadata) {
   const title = readme.indexOf("\n");
   const intro = readme
     .slice(title, readme.indexOf("\n## ", title))
-    .replace(
+    .replaceAll(
       /!\[[^\]]*\]\(https:\/\/raw\.githubusercontent\.com\/vllnt\/[^)]+\/\.github\/assets\/thumbnail\.png\)/g,
       "",
     )

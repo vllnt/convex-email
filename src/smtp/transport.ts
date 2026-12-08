@@ -1,3 +1,4 @@
+// eslint-disable-next-line write-good-comments/write-good-comments -- this module comment ships in the published .d.ts, which this change keeps identical
 /**
  * The thin real-`nodemailer` wrapper — the ONLY piece that needs Node (raw SMTP
  * sockets). It builds a real transport from a host {@link SmtpConfig} and binds it
@@ -14,6 +15,7 @@
  */
 
 import nodemailer from "nodemailer";
+
 import { sendViaSmtp, validateSmtpConfig } from "./send.js";
 import type { SmtpConfig, SmtpSender, SmtpTransport } from "./types.js";
 
@@ -31,7 +33,7 @@ export function createSmtpTransport(config: SmtpConfig): SmtpTransport {
     host: resolved.host,
     port: resolved.port,
     secure: resolved.secure,
-    auth: resolved.auth,
+    ...(resolved.auth === undefined ? {} : { auth: resolved.auth }),
   });
 }
 

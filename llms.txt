@@ -62,7 +62,7 @@ code. The links below to `./` paths are files inside the installed package.
 
 Repository only, not in the npm package:
 
-- [Example host functions](https://github.com/vllnt/convex-email/blob/main/example/convex/example.ts): Host wrappers, and SMTP, JMAP and routed send loops with fake transports
+- [Example host functions](https://github.com/vllnt/convex-email/blob/main/example/convex/mutations.ts): Host wrappers, and SMTP, JMAP and routed send loops (fake transports in `helpers.ts`, queries in `queries.ts`)
 - [Example tests](https://github.com/vllnt/convex-email/blob/main/example/convex/example.test.ts): End-to-end usage with `convex-test`
 
 ## Optional
