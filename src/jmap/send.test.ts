@@ -587,6 +587,18 @@ describe("parseSubmitResponse", () => {
     ).toThrow(/unknown/);
   });
 
+  test("a method-level error is a plain Error, as on main", () => {
+    let caught: unknown;
+    try {
+      parseSubmitResponse({
+        methodResponses: [["error", { type: "serverFail" }, "0"]],
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toHaveProperty("name", "Error");
+  });
+
   test("throws when Email/set or EmailSubmission/set is missing", () => {
     expect(() =>
       parseSubmitResponse({
@@ -855,6 +867,15 @@ describe("discoverJmapSession", () => {
     await expect(
       discoverJmapSession(f2, { sessionUrl, token: "tok" }),
     ).rejects.toThrow(/no primary mail account/);
+  });
+
+  test("a missing primary mail account is a plain Error, as on main", async () => {
+    const { fetchFn } = queueFetch([
+      jmapReply({ apiUrl: "u", primaryAccounts: {} }),
+    ]);
+    await expect(
+      discoverJmapSession(fetchFn, { sessionUrl, token: "tok" }),
+    ).rejects.toHaveProperty("name", "Error");
   });
 
   test("throws on a failed Identity/get HTTP request", async () => {

@@ -139,6 +139,7 @@ function scanAddressPart(state: AddressScan, part: string): AddressScan {
     };
   }
   if (!part.includes("@") && !part.startsWith('"')) {
+    // An unquoted name segment cut off by a comma: it joins an `<address>` part right after it.
     return { ...state, pendingName: [...state.pendingName, part] };
   }
   return {
@@ -472,12 +473,10 @@ export function parseSubmitResponse(json: unknown): JmapSendResult {
   }
   const responses: unknown[] = json.methodResponses;
   const methodError = responses.find(
-    (inv) => Array.isArray(inv) && inv[0] === "error",
+    (inv): inv is unknown[] => Array.isArray(inv) && inv[0] === "error",
   );
-  if (Array.isArray(methodError)) {
-    throw new TypeError(
-      `jmap: method error (${describeSetError(methodError[1])})`,
-    );
+  if (methodError !== undefined) {
+    throw new Error(`jmap: method error (${describeSetError(methodError[1])})`);
   }
   const emailArguments = findInvocation(responses, "Email/set");
   const subArguments = findInvocation(responses, "EmailSubmission/set");
@@ -648,9 +647,10 @@ async function fetchSession(
     throw new Error("jmap discover: session has no apiUrl");
   }
   const accounts = session.primaryAccounts;
-  const accountId = isRecord(accounts) ? accounts[CAP_MAIL] : undefined;
-  if (typeof accountId !== "string") {
-    throw new TypeError("jmap discover: no primary mail account");
+  const mailAccount = isRecord(accounts) ? accounts[CAP_MAIL] : undefined;
+  const accountId = typeof mailAccount === "string" ? mailAccount : undefined;
+  if (accountId === undefined) {
+    throw new Error("jmap discover: no primary mail account");
   }
   return { accountId, endpoint: session.apiUrl };
 }
