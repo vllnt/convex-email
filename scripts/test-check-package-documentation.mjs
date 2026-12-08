@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import console from "node:console";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,20 +8,21 @@ import { fileURLToPath } from "node:url";
 
 const CHECKER = join(
   dirname(fileURLToPath(import.meta.url)),
-  "check-package-docs.mjs",
+  "check-package-documentation.mjs",
 );
 
 /** The files of a package that passes the check. */
 const COMPLETE = {
-  "README.md": "# fixture\n",
-  LICENSE: "MIT\n",
   "CHANGELOG.md": "# Changelog\n",
   "docs/API.md": "# API\n",
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- the keys are file paths, and LICENSE is the real file name
+  LICENSE: "MIT\n",
   "llms.txt":
     "# fixture\n\n- [API](./docs/API.md)\n- [Changelog](./CHANGELOG.md)\n",
+  "README.md": "# fixture\n",
 };
 
-const workspace = mkdtempSync(join(tmpdir(), "check-package-docs-"));
+const workspace = mkdtempSync(join(tmpdir(), "check-package-documentation-"));
 let failures = 0;
 let counter = 0;
 
@@ -38,23 +40,23 @@ function run(contents, files) {
   writeFileSync(
     join(directory, "package.json"),
     JSON.stringify({
-      name: "fixture-pack",
-      version: "1.0.0",
       files,
+      name: "fixture-pack",
       repository: {
         type: "git",
         url: "git+https://github.com/example/fixture.git",
       },
+      version: "1.0.0",
     }),
   );
-  for (const [path, text] of Object.entries(contents)) {
+  Object.entries(contents).forEach(([path, text]) => {
     mkdirSync(dirname(join(directory, path)), { recursive: true });
     writeFileSync(join(directory, path), text);
-  }
+  });
   const result = spawnSync(process.execPath, [CHECKER, directory], {
     encoding: "utf8",
   });
-  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+  return { output: `${result.stdout}${result.stderr}`, status: result.status };
 }
 
 /**
@@ -62,18 +64,17 @@ function run(contents, files) {
  *
  * @param {string} name - Case name.
  * @param {{ status: number | null, output: string }} result - Checker result.
- * @param {number} status - Expected exit status.
- * @param {string} [fragment] - Text the output must contain.
+ * @param {{ status: number, fragment?: string }} expected - Expected exit status and, optionally, text the output must contain.
  */
-function expect(name, result, status, fragment) {
+function expect(name, result, { fragment, status }) {
   const matches = fragment === undefined || result.output.includes(fragment);
   if (result.status === status && matches) {
-    console.log(`OK    ${name}`);
+    console.info(`OK    ${name}`);
     return;
   }
   failures += 1;
   console.error(
-    `FAIL  ${name}: expected exit ${status}${fragment ? ` with "${fragment}"` : ""}, got exit ${result.status}\n${result.output}`,
+    `FAIL  ${name}: expected exit ${status}${fragment ? ` with "${fragment}"` : ""}, got exit ${String(result.status)}\n${result.output}`,
   );
 }
 
@@ -86,7 +87,7 @@ const allFiles = [
 ];
 
 try {
-  expect("complete package passes", run(COMPLETE, allFiles), 0);
+  expect("complete package passes", run(COMPLETE, allFiles), { status: 0 });
 
   expect(
     "llms.txt left out of files fails",
@@ -94,8 +95,7 @@ try {
       COMPLETE,
       allFiles.filter((file) => file !== "llms.txt"),
     ),
-    1,
-    "required file missing from the tarball: llms.txt",
+    { fragment: "required file missing from the tarball: llms.txt", status: 1 },
   );
   expect(
     "docs/API.md left out of files fails",
@@ -103,8 +103,10 @@ try {
       COMPLETE,
       allFiles.filter((file) => file !== "docs/API.md"),
     ),
-    1,
-    "required file missing from the tarball: docs/API.md",
+    {
+      fragment: "required file missing from the tarball: docs/API.md",
+      status: 1,
+    },
   );
   expect(
     "CHANGELOG.md left out of files fails",
@@ -112,8 +114,10 @@ try {
       COMPLETE,
       allFiles.filter((file) => file !== "CHANGELOG.md"),
     ),
-    1,
-    "required file missing from the tarball: CHANGELOG.md",
+    {
+      fragment: "required file missing from the tarball: CHANGELOG.md",
+      status: 1,
+    },
   );
   expect(
     "relative llms.txt link to a file outside the tarball fails",
@@ -125,8 +129,7 @@ try {
       },
       allFiles,
     ),
-    1,
-    "does not resolve to a file in the tarball",
+    { fragment: "does not resolve to a file in the tarball", status: 1 },
   );
   expect(
     "GitHub URL to a shipped file fails",
@@ -138,8 +141,7 @@ try {
       },
       allFiles,
     ),
-    1,
-    "use a relative link to docs/API.md",
+    { fragment: "use a relative link to docs/API.md", status: 1 },
   );
   expect(
     "raw.githubusercontent.com URL to a shipped file fails",
@@ -151,8 +153,7 @@ try {
       },
       allFiles,
     ),
-    1,
-    "use a relative link to CHANGELOG.md",
+    { fragment: "use a relative link to CHANGELOG.md", status: 1 },
   );
   expect(
     "GitHub tree URL to a shipped file fails",
@@ -164,14 +165,12 @@ try {
       },
       allFiles,
     ),
-    1,
-    "use a relative link to docs/API.md",
+    { fragment: "use a relative link to docs/API.md", status: 1 },
   );
   expect(
     "broken relative link in README.md fails",
     run({ ...COMPLETE, "README.md": "# f\n\n[x](./missing.md)\n" }, allFiles),
-    1,
-    "README.md link ./missing.md does not resolve",
+    { fragment: "README.md link ./missing.md does not resolve", status: 1 },
   );
   expect(
     "docs/API.md links resolve from docs/",
@@ -182,7 +181,7 @@ try {
       },
       allFiles,
     ),
-    0,
+    { status: 0 },
   );
   expect(
     "GitHub URL to the same path in another repository passes",
@@ -194,7 +193,7 @@ try {
       },
       allFiles,
     ),
-    0,
+    { status: 0 },
   );
   expect(
     "link syntax inside code passes",
@@ -206,7 +205,7 @@ try {
       },
       allFiles,
     ),
-    0,
+    { status: 0 },
   );
   expect(
     "broken link after a mid-line triple backtick fails",
@@ -218,8 +217,7 @@ try {
       },
       allFiles,
     ),
-    1,
-    "README.md link ./missing.md does not resolve",
+    { fragment: "README.md link ./missing.md does not resolve", status: 1 },
   );
   expect(
     "link syntax inside backtick, tilde, and longer fences passes",
@@ -231,7 +229,7 @@ try {
       },
       allFiles,
     ),
-    0,
+    { status: 0 },
   );
   expect(
     "link syntax inside a CRLF fence passes",
@@ -242,7 +240,7 @@ try {
       },
       allFiles,
     ),
-    0,
+    { status: 0 },
   );
   expect(
     "broken link after a closed tilde fence fails",
@@ -253,8 +251,7 @@ try {
       },
       allFiles,
     ),
-    1,
-    "README.md link ./missing.md does not resolve",
+    { fragment: "README.md link ./missing.md does not resolve", status: 1 },
   );
   expect(
     "absolute-path link fails",
@@ -262,16 +259,13 @@ try {
       { ...COMPLETE, "llms.txt": "# f\n\n- [API](/docs/API.md)\n" },
       allFiles,
     ),
-    1,
-    "llms.txt link /docs/API.md is an absolute path",
+    { fragment: "llms.txt link /docs/API.md is an absolute path", status: 1 },
   );
   const { LICENSE: _license, ...withoutLicense } = COMPLETE;
-  expect(
-    "missing LICENSE fails",
-    run(withoutLicense, allFiles),
-    1,
-    "required file missing from the tarball: LICENSE",
-  );
+  expect("missing LICENSE fails", run(withoutLicense, allFiles), {
+    fragment: "required file missing from the tarball: LICENSE",
+    status: 1,
+  });
   expect(
     "GitHub URL to a file outside the tarball passes",
     run(
@@ -282,15 +276,17 @@ try {
       },
       allFiles,
     ),
-    0,
+    { status: 0 },
   );
 } finally {
   rmSync(workspace, { force: true, recursive: true });
 }
 
 if (failures > 0) {
-  console.error(`FAILED ${failures} test-check-package-docs case(s)`);
+  console.error(
+    `FAILED ${String(failures)} test-check-package-documentation case(s)`,
+  );
   process.exitCode = 1;
 } else {
-  console.log("OK    test-check-package-docs.mjs");
+  console.info("OK    test-check-package-documentation.mjs");
 }

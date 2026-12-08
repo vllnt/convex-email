@@ -1,3 +1,4 @@
+// eslint-disable-next-line write-good-comments/write-good-comments -- this module comment ships in the published .d.ts, which this change keeps identical
 /**
  * The optional generic-JMAP transport adapter — a `./jmap` entry the host imports
  * into its OWN Convex action to actually send queued messages over a JMAP server's
@@ -19,21 +20,21 @@
  */
 
 export {
-  validateJmapConfig,
   buildEmailCreate,
   buildSubmitRequest,
+  createJmapSender,
+  discoverJmapSession,
   parseSubmitResponse,
   sendViaJmap,
-  discoverJmapSession,
-  createJmapSender,
+  validateJmapConfig,
 } from "./send.js";
 export type {
   JmapConfig,
-  JmapMessage,
-  JmapSendResult,
-  JmapSender,
+  JmapDiscoverOptions,
   JmapFetch,
+  JmapMessage,
   JmapRequestInit,
   JmapResponse,
-  JmapDiscoverOptions,
+  JmapSender,
+  JmapSendResult,
 } from "./types.js";

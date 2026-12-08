@@ -6,6 +6,7 @@
  * @vitest-environment node
  */
 import { describe, expect, test } from "vitest";
+
 import { createSmtpSender, createSmtpTransport } from "./transport.js";
 
 const CONFIG = { host: "smtp.example.com", port: 587 };
@@ -29,14 +30,14 @@ describe("createSmtpSender", () => {
   });
 
   test("rejects an invalid config before building a transport", () => {
-    expect(() => createSmtpSender({ host: "smtp.example.com", port: 0 })).toThrow(
-      "smtp config: `port` must be an integer in 1..65535",
-    );
+    expect(() =>
+      createSmtpSender({ host: "smtp.example.com", port: 0 }),
+    ).toThrow("smtp config: `port` must be an integer in 1..65535");
   });
 
   test("rejects an invalid message before any connection", async () => {
     const send = createSmtpSender(CONFIG);
-    await expect(send({ to: "", text: "x" })).rejects.toThrow(
+    await expect(send({ text: "x", to: "" })).rejects.toThrow(
       "smtp message: `to` must be a non-empty string",
     );
   });

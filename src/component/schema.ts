@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+
 import { jsonValue, messageStatus } from "./validators.js";
 
 /**
@@ -17,19 +18,19 @@ import { jsonValue, messageStatus } from "./validators.js";
  */
 export default defineSchema({
   messages: defineTable({
-    messageId: v.string(),
-    to: v.string(),
-    from: v.string(),
-    transport: v.string(),
-    status: messageStatus,
-    payload: v.optional(jsonValue),
-    subjectRef: v.optional(v.string()),
-    idempotencyKey: v.optional(v.string()),
-    providerId: v.optional(v.string()),
     attempts: v.number(),
-    maxAttempts: v.number(),
-    error: v.optional(v.string()),
     createdAt: v.number(),
+    error: v.optional(v.string()),
+    from: v.string(),
+    idempotencyKey: v.optional(v.string()),
+    maxAttempts: v.number(),
+    messageId: v.string(),
+    payload: v.optional(jsonValue),
+    providerId: v.optional(v.string()),
+    status: messageStatus,
+    subjectRef: v.optional(v.string()),
+    to: v.string(),
+    transport: v.string(),
     updatedAt: v.number(),
   })
     .index("by_message_id", ["messageId"])

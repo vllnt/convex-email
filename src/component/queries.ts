@@ -1,42 +1,47 @@
-import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
+import { v } from "convex/values";
+
+import type { Doc } from "./_generated/dataModel.js";
 import { query } from "./_generated/server.js";
 import { messageStatus, messageView } from "./validators.js";
-import type { Doc } from "./_generated/dataModel.js";
 
 /** Project a stored message row to its public view (drops internal fields). */
-function view(msg: Doc<"messages">) {
+function view(message: Doc<"messages">) {
   return {
-    messageId: msg.messageId,
-    to: msg.to,
-    from: msg.from,
-    transport: msg.transport,
-    status: msg.status,
-    ...(msg.payload === undefined ? {} : { payload: msg.payload }),
-    ...(msg.subjectRef === undefined ? {} : { subjectRef: msg.subjectRef }),
-    ...(msg.idempotencyKey === undefined
+    from: message.from,
+    messageId: message.messageId,
+    status: message.status,
+    to: message.to,
+    transport: message.transport,
+    ...(message.payload === undefined ? {} : { payload: message.payload }),
+    ...(message.subjectRef === undefined
       ? {}
-      : { idempotencyKey: msg.idempotencyKey }),
-    ...(msg.providerId === undefined ? {} : { providerId: msg.providerId }),
-    attempts: msg.attempts,
-    maxAttempts: msg.maxAttempts,
-    ...(msg.error === undefined ? {} : { error: msg.error }),
-    createdAt: msg.createdAt,
-    updatedAt: msg.updatedAt,
+      : { subjectRef: message.subjectRef }),
+    ...(message.idempotencyKey === undefined
+      ? {}
+      : { idempotencyKey: message.idempotencyKey }),
+    ...(message.providerId === undefined
+      ? {}
+      : { providerId: message.providerId }),
+    attempts: message.attempts,
+    maxAttempts: message.maxAttempts,
+    ...(message.error === undefined ? {} : { error: message.error }),
+    createdAt: message.createdAt,
+    updatedAt: message.updatedAt,
   };
 }
 
 /** The current envelope for one message, or `null` if no such id is held. */
 export const get = query({
   args: { messageId: v.string() },
-  returns: v.union(v.null(), messageView),
   handler: async (ctx, args) => {
-    const msg = await ctx.db
+    const message = await ctx.db
       .query("messages")
       .withIndex("by_message_id", (q) => q.eq("messageId", args.messageId))
       .unique();
-    return msg === null ? null : view(msg);
+    return message === null ? null : view(message);
   },
+  returns: v.union(v.null(), messageView),
 });
 
 /**
@@ -47,20 +52,7 @@ export const get = query({
  * history reactively.
  */
 export const listByStatus = query({
-  args: { status: messageStatus, paginationOpts: paginationOptsValidator },
-  returns: v.object({
-    page: v.array(messageView),
-    isDone: v.boolean(),
-    continueCursor: v.string(),
-    splitCursor: v.optional(v.union(v.string(), v.null())),
-    pageStatus: v.optional(
-      v.union(
-        v.literal("SplitRecommended"),
-        v.literal("SplitRequired"),
-        v.null(),
-      ),
-    ),
-  }),
+  args: { paginationOpts: paginationOptsValidator, status: messageStatus },
   handler: async (ctx, args) => {
     const result = await ctx.db
       .query("messages")
@@ -69,4 +61,17 @@ export const listByStatus = query({
       .paginate(args.paginationOpts);
     return { ...result, page: result.page.map(view) };
   },
+  returns: v.object({
+    continueCursor: v.string(),
+    isDone: v.boolean(),
+    page: v.array(messageView),
+    pageStatus: v.optional(
+      v.union(
+        v.literal("SplitRecommended"),
+        v.literal("SplitRequired"),
+        v.null(),
+      ),
+    ),
+    splitCursor: v.optional(v.union(v.string(), v.null())),
+  }),
 });

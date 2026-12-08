@@ -1,23 +1,37 @@
-import { convexTest } from "convex-test";
 import type { FunctionReference } from "convex/server";
-import { ConvexError, v, type Infer } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
+import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api, components } from "./_generated/api";
-import schema from "./schema";
+
 import { Email } from "../../src/client";
-import { register } from "../../src/test";
-import crons, { PRUNE_BATCH, PRUNE_INTERVAL, PRUNE_MAX_BYTES } from "../../src/component/crons";
-import componentSchema from "../../src/component/schema";
 import { internalMutation } from "../../src/component/_generated/server";
+import crons, {
+  PRUNE_BATCH,
+  PRUNE_INTERVAL,
+  PRUNE_MAX_BYTES,
+} from "../../src/component/crons";
+import componentSchema from "../../src/component/schema";
 import {
   DEFAULT_RETENTION_MS,
   MAX_ADDRESS_LENGTH,
   MAX_ERROR_LENGTH,
   MAX_ID_LENGTH,
 } from "../../src/shared";
+import { register } from "../../src/test";
+
+import { api, components } from "./_generated/api";
+import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
 const componentModules = import.meta.glob("../../src/component/**/*.ts");
+
+/** Valid `enqueue` arguments; a test spreads these, then overrides one field. */
+const ENQUEUE_DEFAULTS = {
+  from: "no-reply@example.org",
+  messageId: "m1",
+  to: "user@example.com",
+  transport: "jmap",
+};
 
 function setup() {
   const t = convexTest(schema, modules);
@@ -38,118 +52,123 @@ afterEach(() => {
 describe("email — happy path (the durable send queue)", () => {
   test("enqueue → markSending → markSent walks the full lifecycle", async () => {
     const t = setup();
-    const { messageId, deduplicated } = await t.mutation(api.example.enqueue, {
-      messageId: "m1",
-      to: "user@example.com",
-      from: "no-reply@example.org",
-      transport: "jmap",
-      payload: { subject: "Hi", html: "<p>Welcome</p>" },
-      subjectRef: "subject_42",
-    });
+    const { deduplicated, messageId } = await t.mutation(
+      api.mutations.enqueue,
+      {
+        from: "no-reply@example.org",
+        messageId: "m1",
+        payload: { html: "<p>Welcome</p>", subject: "Hi" },
+        subjectRef: "subject_42",
+        to: "user@example.com",
+        transport: "jmap",
+      },
+    );
     expect(messageId).toBe("m1");
     expect(deduplicated).toBe(false);
 
-    const queued = await t.query(api.example.get, { messageId: "m1" });
+    const queued = await t.query(api.queries.get, { messageId: "m1" });
     expect(queued?.status).toBe("queued");
     expect(queued?.to).toBe("user@example.com");
     expect(queued?.from).toBe("no-reply@example.org");
     expect(queued?.transport).toBe("jmap");
-    expect(queued?.payload).toEqual({ subject: "Hi", html: "<p>Welcome</p>" });
+    expect(queued?.payload).toEqual({ html: "<p>Welcome</p>", subject: "Hi" });
     expect(queued?.subjectRef).toBe("subject_42");
     expect(queued?.attempts).toBe(0);
     expect(queued?.maxAttempts).toBe(5);
     expect(queued?.providerId).toBeUndefined();
     expect(queued?.createdAt).toBe(0);
 
-    vi.setSystemTime(1_000);
-    const claim = await t.mutation(api.example.markSending, { messageId: "m1" });
+    vi.setSystemTime(1000);
+    const claim = await t.mutation(api.mutations.markSending, {
+      messageId: "m1",
+    });
     expect(claim.attempts).toBe(1);
-    const sending = await t.query(api.example.get, { messageId: "m1" });
+    const sending = await t.query(api.queries.get, { messageId: "m1" });
     expect(sending?.status).toBe("sending");
     expect(sending?.attempts).toBe(1);
-    expect(sending?.updatedAt).toBe(1_000);
+    expect(sending?.updatedAt).toBe(1000);
 
-    vi.setSystemTime(2_000);
-    await t.mutation(api.example.markSent, {
+    vi.setSystemTime(2000);
+    await t.mutation(api.mutations.markSent, {
       messageId: "m1",
       providerId: "jmap-abc",
     });
-    const sent = await t.query(api.example.get, { messageId: "m1" });
+    const sent = await t.query(api.queries.get, { messageId: "m1" });
     expect(sent?.status).toBe("sent");
     expect(sent?.providerId).toBe("jmap-abc");
     expect(sent?.error).toBeUndefined();
-    expect(sent?.updatedAt).toBe(2_000);
+    expect(sent?.updatedAt).toBe(2000);
   });
 
   test("markSent clears a prior error from an earlier failed attempt", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "m_retry",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "m_retry" });
-    const failed = await t.mutation(api.example.markFailed, {
-      messageId: "m_retry",
+    await t.mutation(api.mutations.markSending, { messageId: "m_retry" });
+    const failed = await t.mutation(api.mutations.markFailed, {
       error: "transient 421",
+      messageId: "m_retry",
     });
     expect(failed.status).toBe("queued");
     expect(failed.retried).toBe(true);
     // second attempt succeeds
-    await t.mutation(api.example.markSending, { messageId: "m_retry" });
-    await t.mutation(api.example.markSent, { messageId: "m_retry" });
-    const msg = await t.query(api.example.get, { messageId: "m_retry" });
-    expect(msg?.status).toBe("sent");
-    expect(msg?.error).toBeUndefined();
-    expect(msg?.attempts).toBe(2);
+    await t.mutation(api.mutations.markSending, { messageId: "m_retry" });
+    await t.mutation(api.mutations.markSent, { messageId: "m_retry" });
+    const message = await t.query(api.queries.get, { messageId: "m_retry" });
+    expect(message?.status).toBe("sent");
+    expect(message?.error).toBeUndefined();
+    expect(message?.attempts).toBe(2);
   });
 
   test("markSent is idempotent on an already-sent message (replayed callback)", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "m_dup_sent",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "m_dup_sent" });
-    await t.mutation(api.example.markSent, {
+    await t.mutation(api.mutations.markSending, { messageId: "m_dup_sent" });
+    await t.mutation(api.mutations.markSent, {
       messageId: "m_dup_sent",
       providerId: "p1",
     });
-    const first = await t.query(api.example.get, { messageId: "m_dup_sent" });
+    const first = await t.query(api.queries.get, { messageId: "m_dup_sent" });
     vi.setSystemTime(500);
-    await t.mutation(api.example.markSent, {
+    await t.mutation(api.mutations.markSent, {
       messageId: "m_dup_sent",
       providerId: "p2",
     });
-    const msg = await t.query(api.example.get, { messageId: "m_dup_sent" });
-    expect(msg?.status).toBe("sent");
+    const message = await t.query(api.queries.get, { messageId: "m_dup_sent" });
+    expect(message?.status).toBe("sent");
     // the original providerId is preserved; the no-op did not overwrite or advance time
-    expect(msg?.providerId).toBe("p1");
-    expect(msg?.updatedAt).toBe(first?.updatedAt);
-    expect(msg?.updatedAt).toBeLessThan(500);
+    expect(message?.providerId).toBe("p1");
+    expect(message?.updatedAt).toBe(first?.updatedAt);
+    expect(message?.updatedAt).toBeLessThan(500);
   });
 
   test("enqueue with no payload records an undefined payload", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "m_nopay",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    const msg = await t.query(api.example.get, { messageId: "m_nopay" });
-    expect(msg?.payload).toBeUndefined();
+    const message = await t.query(api.queries.get, { messageId: "m_nopay" });
+    expect(message?.payload).toBeUndefined();
   });
 
   test("the client view leaves unset optional fields out", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "m_bare",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
     const optional = [
@@ -161,20 +180,72 @@ describe("email — happy path (the durable send queue)", () => {
     ];
     const present = await t.run(async (ctx) => {
       const client = new Email(components.email);
-      const msg = await client.get(ctx, "m_bare");
+      const message = await client.get(ctx, "m_bare");
       const listed = await client.listByStatus(ctx, "queued", {
-        numItems: 10,
         cursor: null,
+        numItems: 10,
       });
-      return [msg, listed.page[0]].map((view) => ({
-        messageId: view?.messageId,
+      return [message, listed.page[0]].map((view) => ({
         keys: optional.filter((key) => key in (view ?? {})),
+        messageId: view?.messageId,
       }));
     });
     expect(present).toEqual([
-      { messageId: "m_bare", keys: [] },
-      { messageId: "m_bare", keys: [] },
+      { keys: [], messageId: "m_bare" },
+      { keys: [], messageId: "m_bare" },
     ]);
+  });
+});
+
+describe("email — client view key order", () => {
+  test("get and listByStatus return the view keys in main's order", async () => {
+    const t = setup();
+    await t.mutation(api.mutations.enqueue, {
+      ...ENQUEUE_DEFAULTS,
+      idempotencyKey: "k_order",
+      payload: { html: "<p>h</p>", subject: "s" },
+      subjectRef: "user:1",
+    });
+    await t.mutation(api.mutations.markSending, { messageId: "m1" });
+    await t.mutation(api.mutations.markFailed, {
+      error: "boom",
+      messageId: "m1",
+    });
+    await t.mutation(api.mutations.markSending, { messageId: "m1" });
+    await t.mutation(api.mutations.markSent, {
+      messageId: "m1",
+      providerId: "p1",
+    });
+    // The order `view()` builds on main; a key a view lacks is skipped.
+    const order = [
+      "messageId",
+      "to",
+      "from",
+      "transport",
+      "status",
+      "payload",
+      "subjectRef",
+      "idempotencyKey",
+      "providerId",
+      "attempts",
+      "maxAttempts",
+      "error",
+      "createdAt",
+      "updatedAt",
+    ];
+    const keys = await t.run(async (ctx) => {
+      const client = new Email(components.email);
+      const message = await client.get(ctx, "m1");
+      const listed = await client.listByStatus(ctx, "sent", {
+        cursor: null,
+        numItems: 10,
+      });
+      return [message, listed.page[0]].map((view) => Object.keys(view ?? {}));
+    });
+    const [fromGet = [], fromList = []] = keys;
+    expect(fromGet).toEqual(order.filter((key) => fromGet.includes(key)));
+    expect(fromList).toEqual(fromGet);
+    expect(fromGet).toEqual(expect.arrayContaining(["payload", "providerId"]));
   });
 });
 
@@ -182,117 +253,121 @@ describe("email — retry / backoff budget", () => {
   test("markFailed re-queues until maxAttempts is exhausted, then is terminal", async () => {
     const t = setup();
     // strict client caps maxAttempts at 2
-    await t.mutation(api.example.enqueueStrict, {
+    await t.mutation(api.mutations.enqueueStrict, {
       messageId: "m_burn",
-      payload: { subject: "s", html: "h" },
+      payload: { html: "h", subject: "s" },
     });
     // attempt 1 fails → re-queued
-    await t.mutation(api.example.markSending, { messageId: "m_burn" });
-    const first = await t.mutation(api.example.markFailed, {
-      messageId: "m_burn",
+    await t.mutation(api.mutations.markSending, { messageId: "m_burn" });
+    const first = await t.mutation(api.mutations.markFailed, {
       error: "e1",
-    });
-    expect(first).toEqual({ status: "queued", retried: true });
-    // attempt 2 fails → attempts (2) === maxAttempts (2) → terminal failed
-    await t.mutation(api.example.markSending, { messageId: "m_burn" });
-    const second = await t.mutation(api.example.markFailed, {
       messageId: "m_burn",
-      error: "e2",
     });
-    expect(second).toEqual({ status: "failed", retried: false });
-    const msg = await t.query(api.example.getStrict, { messageId: "m_burn" });
-    expect(msg?.status).toBe("failed");
-    expect(msg?.error).toBe("e2");
-    expect(msg?.attempts).toBe(2);
+    expect(first).toEqual({ retried: true, status: "queued" });
+    // attempt 2 fails → attempts (2) === maxAttempts (2) → terminal failed
+    await t.mutation(api.mutations.markSending, { messageId: "m_burn" });
+    const second = await t.mutation(api.mutations.markFailed, {
+      error: "e2",
+      messageId: "m_burn",
+    });
+    expect(second).toEqual({ retried: false, status: "failed" });
+    const message = await t.query(api.queries.getStrict, {
+      messageId: "m_burn",
+    });
+    expect(message?.status).toBe("failed");
+    expect(message?.error).toBe("e2");
+    expect(message?.attempts).toBe(2);
   });
 });
 
 describe("email — idempotency (dedup prevents double-enqueue)", () => {
   test("a second enqueue with the same idempotencyKey returns the existing message", async () => {
     const t = setup();
-    const first = await t.mutation(api.example.enqueue, {
+    const first = await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
+      idempotencyKey: "welcome:user_7",
       messageId: "m_idem_1",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
-      idempotencyKey: "welcome:user_7",
     });
     expect(first.deduplicated).toBe(false);
     // a retried submit under a different messageId, same key → no new row
-    const second = await t.mutation(api.example.enqueue, {
+    const second = await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
+      idempotencyKey: "welcome:user_7",
       messageId: "m_idem_2",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
-      idempotencyKey: "welcome:user_7",
     });
-    expect(second).toEqual({ messageId: "m_idem_1", deduplicated: true });
+    expect(second).toEqual({ deduplicated: true, messageId: "m_idem_1" });
     // the second id never landed
-    expect(await t.query(api.example.get, { messageId: "m_idem_2" })).toBeNull();
-    // exactly one queued message
-    const queued = await t.query(api.example.listByStatus, {
-      status: "queued",
+    expect(
+      await t.query(api.queries.get, { messageId: "m_idem_2" }),
+    ).toBeNull();
+    // one queued message only
+    const queued = await t.query(api.queries.listByStatus, {
       paginationOpts: { cursor: null, numItems: 10 },
+      status: "queued",
     });
     expect(queued.page).toHaveLength(1);
   });
 
   test("dedup works through the strict client too", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueueStrict, {
+    await t.mutation(api.mutations.enqueueStrict, {
+      idempotencyKey: "k",
       messageId: "s_idem_1",
-      payload: { subject: "s", html: "h" },
-      idempotencyKey: "k",
+      payload: { html: "h", subject: "s" },
     });
-    const again = await t.mutation(api.example.enqueueStrict, {
+    const again = await t.mutation(api.mutations.enqueueStrict, {
+      idempotencyKey: "k",
       messageId: "s_idem_2",
-      payload: { subject: "s", html: "h" },
-      idempotencyKey: "k",
+      payload: { html: "h", subject: "s" },
     });
-    expect(again).toEqual({ messageId: "s_idem_1", deduplicated: true });
+    expect(again).toEqual({ deduplicated: true, messageId: "s_idem_1" });
   });
 });
 
 describe("email — adversarial transitions", () => {
   test("get on a missing id returns null", async () => {
     const t = setup();
-    expect(await t.query(api.example.get, { messageId: "ghost" })).toBeNull();
+    expect(await t.query(api.queries.get, { messageId: "ghost" })).toBeNull();
   });
 
   test("markSent on a missing id throws NOT_FOUND", async () => {
     const t = setup();
     await expect(
-      t.mutation(api.example.markSent, { messageId: "ghost" }),
+      t.mutation(api.mutations.markSent, { messageId: "ghost" }),
     ).rejects.toThrow(/not found/);
   });
 
   test("markSending on a missing id throws NOT_FOUND", async () => {
     const t = setup();
     await expect(
-      t.mutation(api.example.markSending, { messageId: "ghost" }),
+      t.mutation(api.mutations.markSending, { messageId: "ghost" }),
     ).rejects.toThrow(/not found/);
   });
 
   test("markFailed on a missing id throws NOT_FOUND", async () => {
     const t = setup();
     await expect(
-      t.mutation(api.example.markFailed, { messageId: "ghost" }),
+      t.mutation(api.mutations.markFailed, { messageId: "ghost" }),
     ).rejects.toThrow(/not found/);
   });
 
   test("a duplicate enqueue (no key) throws DUPLICATE_MESSAGE", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "dup",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
     await expect(
-      t.mutation(api.example.enqueue, {
+      t.mutation(api.mutations.enqueue, {
+        from: "f@example.com",
         messageId: "dup",
         to: "u@example.com",
-        from: "f@example.com",
         transport: "jmap",
       }),
     ).rejects.toThrow(/already exists/);
@@ -300,64 +375,67 @@ describe("email — adversarial transitions", () => {
 
   test("markSending a second time is rejected (another sender owns it)", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "m_claim",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "m_claim" });
+    await t.mutation(api.mutations.markSending, { messageId: "m_claim" });
     await expect(
-      t.mutation(api.example.markSending, { messageId: "m_claim" }),
+      t.mutation(api.mutations.markSending, { messageId: "m_claim" }),
     ).rejects.toThrow(/already sending/);
   });
 
   test("markSent out of a failed (terminal) state is rejected", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueueStrict, {
+    await t.mutation(api.mutations.enqueueStrict, {
       messageId: "term_f",
-      payload: { subject: "s", html: "h" },
+      payload: { html: "h", subject: "s" },
     });
     // burn both attempts → terminal failed
-    await t.mutation(api.example.markSending, { messageId: "term_f" });
-    await t.mutation(api.example.markFailed, { messageId: "term_f" });
-    await t.mutation(api.example.markSending, { messageId: "term_f" });
-    await t.mutation(api.example.markFailed, { messageId: "term_f" });
+    await t.mutation(api.mutations.markSending, { messageId: "term_f" });
+    await t.mutation(api.mutations.markFailed, { messageId: "term_f" });
+    await t.mutation(api.mutations.markSending, { messageId: "term_f" });
+    await t.mutation(api.mutations.markFailed, { messageId: "term_f" });
     await expect(
-      t.mutation(api.example.markSent, { messageId: "term_f" }),
+      t.mutation(api.mutations.markSent, { messageId: "term_f" }),
     ).rejects.toThrow(/already failed/);
   });
 
   test("markFailed out of a sent (terminal) state is rejected", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "term_s",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "term_s" });
-    await t.mutation(api.example.markSent, { messageId: "term_s" });
+    await t.mutation(api.mutations.markSending, { messageId: "term_s" });
+    await t.mutation(api.mutations.markSent, { messageId: "term_s" });
     await expect(
-      t.mutation(api.example.markFailed, { messageId: "term_s", error: "late" }),
+      t.mutation(api.mutations.markFailed, {
+        error: "late",
+        messageId: "term_s",
+      }),
     ).rejects.toThrow(/already sent/);
     // the original outcome is preserved
-    const msg = await t.query(api.example.get, { messageId: "term_s" });
-    expect(msg?.status).toBe("sent");
+    const message = await t.query(api.queries.get, { messageId: "term_s" });
+    expect(message?.status).toBe("sent");
   });
 
   test("markSending on a terminal message is rejected", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "term_r",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "term_r" });
-    await t.mutation(api.example.markSent, { messageId: "term_r" });
+    await t.mutation(api.mutations.markSending, { messageId: "term_r" });
+    await t.mutation(api.mutations.markSent, { messageId: "term_r" });
     await expect(
-      t.mutation(api.example.markSending, { messageId: "term_r" }),
+      t.mutation(api.mutations.markSending, { messageId: "term_r" }),
     ).rejects.toThrow(/already sent/);
   });
 });
@@ -365,15 +443,15 @@ describe("email — adversarial transitions", () => {
 describe("email — concurrency", () => {
   test("two senders claiming the same queued message yield one winner", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "race",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
     const results = await Promise.allSettled([
-      t.mutation(api.example.markSending, { messageId: "race" }),
-      t.mutation(api.example.markSending, { messageId: "race" }),
+      t.mutation(api.mutations.markSending, { messageId: "race" }),
+      t.mutation(api.mutations.markSending, { messageId: "race" }),
     ]);
     const fulfilled = results.filter((r) => r.status === "fulfilled");
     const rejected = results.filter((r) => r.status === "rejected");
@@ -385,63 +463,63 @@ describe("email — concurrency", () => {
 describe("email — listByStatus (paginated polling)", () => {
   test("pages messages in one status, oldest first", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "p1",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
     vi.setSystemTime(10);
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "p2",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
     vi.setSystemTime(20);
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "p3",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
     // move one out of queued
-    await t.mutation(api.example.markSending, { messageId: "p2" });
+    await t.mutation(api.mutations.markSending, { messageId: "p2" });
 
-    const queued = await t.query(api.example.listByStatus, {
-      status: "queued",
+    const queued = await t.query(api.queries.listByStatus, {
       paginationOpts: { cursor: null, numItems: 10 },
+      status: "queued",
     });
     expect(queued.page.map((m) => m.messageId)).toEqual(["p1", "p3"]);
     expect(queued.isDone).toBe(true);
 
-    const sending = await t.query(api.example.listByStatus, {
-      status: "sending",
+    const sending = await t.query(api.queries.listByStatus, {
       paginationOpts: { cursor: null, numItems: 10 },
+      status: "sending",
     });
     expect(sending.page.map((m) => m.messageId)).toEqual(["p2"]);
   });
 
   test("respects the page size and returns a continue cursor", async () => {
     const t = setup();
-    for (let i = 0; i < 3; i++) {
-      vi.setSystemTime(i);
-      await t.mutation(api.example.enqueue, {
-        messageId: `q${i}`,
-        to: "u@example.com",
+    for (const index of Array.from({ length: 3 }).keys()) {
+      vi.setSystemTime(index);
+      await t.mutation(api.mutations.enqueue, {
         from: "f@example.com",
+        messageId: `q${index}`,
+        to: "u@example.com",
         transport: "jmap",
       });
     }
-    const first = await t.query(api.example.listByStatus, {
-      status: "queued",
+    const first = await t.query(api.queries.listByStatus, {
       paginationOpts: { cursor: null, numItems: 2 },
+      status: "queued",
     });
     expect(first.page).toHaveLength(2);
     expect(first.isDone).toBe(false);
-    const second = await t.query(api.example.listByStatus, {
-      status: "queued",
+    const second = await t.query(api.queries.listByStatus, {
       paginationOpts: { cursor: first.continueCursor, numItems: 2 },
+      status: "queued",
     });
     expect(second.page).toHaveLength(1);
     expect(second.isDone).toBe(true);
@@ -449,9 +527,9 @@ describe("email — listByStatus (paginated polling)", () => {
 
   test("listByStatus on an empty status returns an empty done page", async () => {
     const t = setup();
-    const r = await t.query(api.example.listByStatus, {
-      status: "sent",
+    const r = await t.query(api.queries.listByStatus, {
       paginationOpts: { cursor: null, numItems: 10 },
+      status: "sent",
     });
     expect(r.page).toEqual([]);
     expect(r.isDone).toBe(true);
@@ -461,49 +539,51 @@ describe("email — listByStatus (paginated polling)", () => {
 describe("email — host payload validator (strict client)", () => {
   test("a valid payload round-trips through the strict client", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueueStrict, {
+    await t.mutation(api.mutations.enqueueStrict, {
       messageId: "s_ok",
-      payload: { subject: "Hello", html: "<p>x</p>" },
+      payload: { html: "<p>x</p>", subject: "Hello" },
     });
-    const msg = await t.query(api.example.getStrict, { messageId: "s_ok" });
-    expect(msg?.payload).toEqual({ subject: "Hello", html: "<p>x</p>" });
+    const message = await t.query(api.queries.getStrict, { messageId: "s_ok" });
+    expect(message?.payload).toEqual({ html: "<p>x</p>", subject: "Hello" });
   });
 
   test("a payload failing the host validator is rejected before storage", async () => {
     const t = setup();
     await expect(
-      t.mutation(api.example.enqueueStrict, {
+      t.mutation(api.mutations.enqueueStrict, {
         messageId: "s_bad",
         payload: { subject: "no html" },
       }),
     ).rejects.toThrow(/invalid payload/);
-    expect(await t.query(api.example.get, { messageId: "s_bad" })).toBeNull();
+    expect(await t.query(api.queries.get, { messageId: "s_bad" })).toBeNull();
   });
 });
 
 describe("email — mount-safety (independent named mount)", () => {
   test("the same messageId in two mounts is independent", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "shared",
       to: "main@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    const r = await t.mutation(api.example.enqueueImport, {
+    const r = await t.mutation(api.mutations.enqueueImport, {
+      from: "f@example.com",
       messageId: "shared",
       to: "import@example.com",
-      from: "f@example.com",
     });
     expect(r.messageId).toBe("shared");
     expect(r.deduplicated).toBe(false);
-    expect((await t.query(api.example.get, { messageId: "shared" }))?.to).toBe(
-      "main@example.com",
-    );
-    expect(
-      (await t.query(api.example.getImport, { messageId: "shared" }))?.to,
-    ).toBe("import@example.com");
-    expect(await t.mutation(api.example.pruneImport, {})).toBe(0);
+    await expect(
+      t.query(api.queries.get, { messageId: "shared" }),
+    ).resolves.toHaveProperty("to", "main@example.com");
+    await expect(
+      t
+        .query(api.queries.getImport, { messageId: "shared" })
+        .then((result) => result?.to),
+    ).resolves.toBe("import@example.com");
+    expect(await t.mutation(api.mutations.pruneImport, {})).toBe(0);
   });
 });
 
@@ -511,89 +591,87 @@ describe("email — prune (bounded + self-rescheduling)", () => {
   test("prunes only terminal messages past the cutoff", async () => {
     const t = setup();
     // terminal sent + old
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "old_sent",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "old_sent" });
-    await t.mutation(api.example.markSent, { messageId: "old_sent" });
+    await t.mutation(api.mutations.markSending, { messageId: "old_sent" });
+    await t.mutation(api.mutations.markSent, { messageId: "old_sent" });
     // terminal failed + old (cap attempts at 1 via the strict client's budget=2: two fails)
-    await t.mutation(api.example.enqueueStrict, {
+    await t.mutation(api.mutations.enqueueStrict, {
       messageId: "old_fail",
-      payload: { subject: "s", html: "h" },
+      payload: { html: "h", subject: "s" },
     });
-    await t.mutation(api.example.markSending, { messageId: "old_fail" });
-    await t.mutation(api.example.markFailed, { messageId: "old_fail" });
-    await t.mutation(api.example.markSending, { messageId: "old_fail" });
-    await t.mutation(api.example.markFailed, { messageId: "old_fail" });
+    await t.mutation(api.mutations.markSending, { messageId: "old_fail" });
+    await t.mutation(api.mutations.markFailed, { messageId: "old_fail" });
+    await t.mutation(api.mutations.markSending, { messageId: "old_fail" });
+    await t.mutation(api.mutations.markFailed, { messageId: "old_fail" });
     // queued (never pruned) + a fresh terminal after the cutoff
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "still_queued",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    vi.setSystemTime(1_000);
-    await t.mutation(api.example.enqueue, {
+    vi.setSystemTime(1000);
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "new_sent",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "new_sent" });
-    await t.mutation(api.example.markSent, { messageId: "new_sent" });
+    await t.mutation(api.mutations.markSending, { messageId: "new_sent" });
+    await t.mutation(api.mutations.markSent, { messageId: "new_sent" });
 
-    const removed = await t.mutation(api.example.prune, {
-      before: 100,
+    const removed = await t.mutation(api.mutations.prune, {
       batch: 200,
+      before: 100,
     });
     expect(removed).toBe(2);
-    expect(await t.query(api.example.get, { messageId: "old_sent" })).toBeNull();
-    expect(await t.query(api.example.get, { messageId: "old_fail" })).toBeNull();
     expect(
-      await t.query(api.example.get, { messageId: "still_queued" }),
+      await t.query(api.queries.get, { messageId: "old_sent" }),
+    ).toBeNull();
+    expect(
+      await t.query(api.queries.get, { messageId: "old_fail" }),
+    ).toBeNull();
+    expect(
+      await t.query(api.queries.get, { messageId: "still_queued" }),
     ).not.toBeNull();
     expect(
-      await t.query(api.example.get, { messageId: "new_sent" }),
+      await t.query(api.queries.get, { messageId: "new_sent" }),
     ).not.toBeNull();
   });
 
   test("prune with no cutoff honors the 30-day retention window", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "d",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "d" });
-    await t.mutation(api.example.markSent, { messageId: "d" });
-    const sent = await t.query(api.example.get, { messageId: "d" });
+    await t.mutation(api.mutations.markSending, { messageId: "d" });
+    await t.mutation(api.mutations.markSent, { messageId: "d" });
+    const sent = await t.query(api.queries.get, { messageId: "d" });
     expect(sent?.status).toBe("sent");
     const sentAt = sent?.updatedAt ?? Number.NaN;
     vi.setSystemTime(sentAt + 2_592_000_000);
-    expect(await t.mutation(api.example.prune, {})).toBe(0);
+    expect(await t.mutation(api.mutations.prune, {})).toBe(0);
     vi.setSystemTime(sentAt + 2_592_000_001);
-    expect(await t.mutation(api.example.prune, {})).toBe(1);
+    expect(await t.mutation(api.mutations.prune, {})).toBe(1);
   });
 
   test.each(["messageId", "to", "from", "transport", "idempotencyKey"])(
     "enqueue rejects an empty %s",
     async (field) => {
       const t = setup();
-      const args = {
-        messageId: "m1",
-        to: "user@example.com",
-        from: "no-reply@example.org",
-        transport: "jmap",
-        [field]: "",
-      };
-      await expect(t.mutation(api.example.enqueue, args)).rejects.toThrow(
+      const args = { ...ENQUEUE_DEFAULTS, [field]: "" };
+      await expect(t.mutation(api.mutations.enqueue, args)).rejects.toThrow(
         /INVALID_ARGUMENT/,
       );
-      expect(await t.query(api.example.get, { messageId: "m1" })).toBeNull();
+      expect(await t.query(api.queries.get, { messageId: "m1" })).toBeNull();
     },
   );
 
@@ -602,90 +680,95 @@ describe("email — prune (bounded + self-rescheduling)", () => {
     async (maxAttempts) => {
       const t = setup();
       await expect(
-        t.mutation(api.example.enqueue, {
+        t.mutation(api.mutations.enqueue, {
+          from: "no-reply@example.org",
+          maxAttempts,
           messageId: "m1",
           to: "user@example.com",
-          from: "no-reply@example.org",
           transport: "jmap",
-          maxAttempts,
         }),
       ).rejects.toThrow(/INVALID_MAX_ATTEMPTS/);
     },
   );
 
-  test.each([Number.NaN, 0, -1, 1.5, 501])("rejects invalid batch %s", async (batch) => {
-    const t = setup();
-    await expect(t.mutation(api.example.prune, { batch })).rejects.toThrow(
-      /INVALID_BATCH|integer between/,
-    );
-  });
+  test.each([Number.NaN, 0, -1, 1.5, 501])(
+    "rejects invalid batch %s",
+    async (batch) => {
+      const t = setup();
+      await expect(t.mutation(api.mutations.prune, { batch })).rejects.toThrow(
+        /INVALID_BATCH|integer between/,
+      );
+    },
+  );
 
   test("rejects a non-finite cutoff", async () => {
     const t = setup();
     await expect(
-      t.mutation(api.example.prune, { before: Number.NaN }),
+      t.mutation(api.mutations.prune, { before: Number.NaN }),
     ).rejects.toThrow(/INVALID_BEFORE|finite/);
   });
 
   test("prune on an empty table returns 0", async () => {
     const t = setup();
     expect(
-      await t.mutation(api.example.prune, { before: 9_999_999, batch: 200 }),
+      await t.mutation(api.mutations.prune, { batch: 200, before: 9_999_999 }),
     ).toBe(0);
   });
 
   test("prune above the batch size self-reschedules and clears the whole tail", async () => {
     const t = setup();
-    for (let i = 0; i < 5; i++) {
-      await t.mutation(api.example.enqueue, {
-        messageId: `t${i}`,
-        to: "u@example.com",
+    for (const index of Array.from({ length: 5 }).keys()) {
+      await t.mutation(api.mutations.enqueue, {
         from: "f@example.com",
+        messageId: `t${index}`,
+        to: "u@example.com",
         transport: "jmap",
       });
-      await t.mutation(api.example.markSending, { messageId: `t${i}` });
-      await t.mutation(api.example.markSent, { messageId: `t${i}` });
+      await t.mutation(api.mutations.markSending, { messageId: `t${index}` });
+      await t.mutation(api.mutations.markSent, { messageId: `t${index}` });
     }
-    vi.setSystemTime(1_000);
-    const firstPass = await t.mutation(api.example.prune, {
-      before: 1_000,
+    vi.setSystemTime(1000);
+    const firstPass = await t.mutation(api.mutations.prune, {
       batch: 2,
+      before: 1000,
     });
     expect(firstPass).toBe(2);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
-    for (let i = 0; i < 5; i++) {
-      expect(await t.query(api.example.get, { messageId: `t${i}` })).toBeNull();
+    for (const index of Array.from({ length: 5 }).keys()) {
+      expect(
+        await t.query(api.queries.get, { messageId: `t${index}` }),
+      ).toBeNull();
     }
   });
 
   test("prune fills a batch across both terminal states", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "b_s",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.markSending, { messageId: "b_s" });
-    await t.mutation(api.example.markSent, { messageId: "b_s" });
-    await t.mutation(api.example.enqueueStrict, {
+    await t.mutation(api.mutations.markSending, { messageId: "b_s" });
+    await t.mutation(api.mutations.markSent, { messageId: "b_s" });
+    await t.mutation(api.mutations.enqueueStrict, {
       messageId: "b_f",
-      payload: { subject: "s", html: "h" },
+      payload: { html: "h", subject: "s" },
     });
-    await t.mutation(api.example.markSending, { messageId: "b_f" });
-    await t.mutation(api.example.markFailed, { messageId: "b_f" });
-    await t.mutation(api.example.markSending, { messageId: "b_f" });
-    await t.mutation(api.example.markFailed, { messageId: "b_f" });
-    vi.setSystemTime(1_000);
+    await t.mutation(api.mutations.markSending, { messageId: "b_f" });
+    await t.mutation(api.mutations.markFailed, { messageId: "b_f" });
+    await t.mutation(api.mutations.markSending, { messageId: "b_f" });
+    await t.mutation(api.mutations.markFailed, { messageId: "b_f" });
+    vi.setSystemTime(1000);
     // batch=1 → first pass removes one sent, self-reschedules for the failed
-    const firstPass = await t.mutation(api.example.prune, {
-      before: 1_000,
+    const firstPass = await t.mutation(api.mutations.prune, {
       batch: 1,
+      before: 1000,
     });
     expect(firstPass).toBe(1);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
-    expect(await t.query(api.example.get, { messageId: "b_s" })).toBeNull();
-    expect(await t.query(api.example.get, { messageId: "b_f" })).toBeNull();
+    expect(await t.query(api.queries.get, { messageId: "b_s" })).toBeNull();
+    expect(await t.query(api.queries.get, { messageId: "b_f" })).toBeNull();
   });
 });
 
@@ -705,94 +788,141 @@ describe("email — built-in prune cron", () => {
   // budget, the cron's pass read all 200 rows of its batch, payload included.
   test("one cron pass stays under the read limit when payloads are large", async () => {
     const t = convexTest(schema, modules);
-    const email = t.registerComponent<CronModules>("email", componentSchema, componentModules);
-    const payload = { subject: "s", html: "x".repeat(900_000) };
-    for (let i = 0; i < 20; i++) {
-      await t.mutation(api.example.enqueue, {
-        messageId: `big${String(i)}`,
-        to: "u@example.com",
+    const email = t.registerComponent<CronModules>(
+      "email",
+      componentSchema,
+      componentModules,
+    );
+    const payload = { html: "x".repeat(900_000), subject: "s" };
+    for (const index of Array.from({ length: 20 }).keys()) {
+      await t.mutation(api.mutations.enqueue, {
         from: "f@example.com",
-        transport: "jmap",
+        messageId: `big${String(index)}`,
         payload,
+        to: "u@example.com",
+        transport: "jmap",
       });
-      await t.mutation(api.example.markSent, { messageId: `big${String(i)}` });
+      await t.mutation(api.mutations.markSent, {
+        messageId: `big${String(index)}`,
+      });
     }
-    await t.mutation(api.example.enqueue, {
-      messageId: "big_queued",
-      to: "u@example.com",
+    await t.mutation(api.mutations.enqueue, {
       from: "f@example.com",
-      transport: "jmap",
+      messageId: "big_queued",
       payload,
+      to: "u@example.com",
+      transport: "jmap",
     });
-    vi.setSystemTime(DEFAULT_RETENTION_MS + 1_000);
+    vi.setSystemTime(DEFAULT_RETENTION_MS + 1000);
 
     const job = crons.crons["email:prune"];
     const [moduleName = "", functionName = ""] = (job?.name ?? "").split(":");
     const cronFn = email[moduleName]?.[functionName];
     expect(cronFn).toBeDefined();
     const [cronArgs] = job?.args as [Record<string, unknown>];
-    const removed = await t.mutation(cronFn!, cronArgs);
+    const removed = await t.mutation(defined(cronFn), cronArgs);
     const readLimitRows = Math.floor((16 * 1024 * 1024) / 900_000);
     expect(removed).toBeGreaterThan(0);
     expect(removed).toBeLessThan(readLimitRows);
 
     await t.finishAllScheduledFunctions(vi.runAllTimers);
-    for (let i = 0; i < 20; i++) {
-      expect(await t.query(api.example.get, { messageId: `big${String(i)}` })).toBeNull();
+    for (const index of Array.from({ length: 20 }).keys()) {
+      expect(
+        await t.query(api.queries.get, { messageId: `big${String(index)}` }),
+      ).toBeNull();
     }
-    expect((await t.query(api.example.get, { messageId: "big_queued" }))?.status).toBe("queued");
+    await expect(
+      t
+        .query(api.queries.get, { messageId: "big_queued" })
+        .then((result) => result?.status),
+    ).resolves.toBe("queued");
   });
 
   test("the bounded pass stops at its batch and fills it across both terminal states", async () => {
     const t = convexTest(schema, modules);
-    const email = t.registerComponent<CronModules>("email", componentSchema, componentModules);
+    const email = t.registerComponent<CronModules>(
+      "email",
+      componentSchema,
+      componentModules,
+    );
     const pruneBounded = email.mutations?.pruneBounded;
     expect(pruneBounded).toBeDefined();
     for (const id of ["s1", "s2", "s3"]) {
-      await t.mutation(api.example.enqueue, { messageId: id, to: "u@example.com", from: "f@example.com", transport: "jmap" });
-      await t.mutation(api.example.markSent, { messageId: id });
+      await t.mutation(api.mutations.enqueue, {
+        from: "f@example.com",
+        messageId: id,
+        to: "u@example.com",
+        transport: "jmap",
+      });
+      await t.mutation(api.mutations.markSent, { messageId: id });
     }
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
+      maxAttempts: 1,
       messageId: "f1",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
-      maxAttempts: 1,
     });
-    await t.mutation(api.example.markSending, { messageId: "f1" });
-    await t.mutation(api.example.markFailed, { messageId: "f1" });
-    vi.setSystemTime(1_000);
-    expect(await t.mutation(pruneBounded!, { before: 1_000, batch: 2, maxBytes: PRUNE_MAX_BYTES })).toBe(2);
-    expect(await t.mutation(pruneBounded!, { before: 1_000, batch: 5, maxBytes: PRUNE_MAX_BYTES })).toBe(2);
-    expect(await t.query(api.example.get, { messageId: "f1" })).toBeNull();
-    expect(await t.mutation(pruneBounded!, { batch: 5, maxBytes: PRUNE_MAX_BYTES })).toBe(0);
-    await expect(t.mutation(pruneBounded!, { batch: 0, maxBytes: PRUNE_MAX_BYTES })).rejects.toThrow(/INVALID_BATCH/);
+    await t.mutation(api.mutations.markSending, { messageId: "f1" });
+    await t.mutation(api.mutations.markFailed, { messageId: "f1" });
+    vi.setSystemTime(1000);
+    expect(
+      await t.mutation(defined(pruneBounded), {
+        batch: 2,
+        before: 1000,
+        maxBytes: PRUNE_MAX_BYTES,
+      }),
+    ).toBe(2);
+    expect(
+      await t.mutation(defined(pruneBounded), {
+        batch: 5,
+        before: 1000,
+        maxBytes: PRUNE_MAX_BYTES,
+      }),
+    ).toBe(2);
+    expect(await t.query(api.queries.get, { messageId: "f1" })).toBeNull();
+    expect(
+      await t.mutation(defined(pruneBounded), {
+        batch: 5,
+        maxBytes: PRUNE_MAX_BYTES,
+      }),
+    ).toBe(0);
+    await expect(
+      t.mutation(defined(pruneBounded), {
+        batch: 0,
+        maxBytes: PRUNE_MAX_BYTES,
+      }),
+    ).rejects.toThrow(/INVALID_BATCH/);
   });
 });
 
 type CronModules = Record<
   string,
-  Record<string, FunctionReference<"mutation", "internal", Record<string, unknown>, number>> | undefined
+  | Record<
+      string,
+      FunctionReference<"mutation", "internal", Record<string, unknown>, number>
+    >
+  | undefined
 >;
 
 describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
   test("flushes queued messages over the (fake) SMTP transport and records the outcome", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
-      messageId: "ok1",
-      to: "user@example.com",
+    await t.mutation(api.mutations.enqueue, {
       from: "no-reply@example.org",
+      messageId: "ok1",
+      payload: { html: "<p>Welcome</p>", subject: "Hi" },
+      to: "user@example.com",
       transport: "smtp",
-      payload: { subject: "Hi", html: "<p>Welcome</p>" },
     });
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "no-reply@example.org",
       messageId: "bad1",
       to: "bounce@example.com",
-      from: "no-reply@example.org",
       transport: "smtp",
     });
 
-    const outcomes = await t.mutation(api.example.flushQueuedOverSmtp, {});
+    const outcomes = await t.mutation(api.mutations.flushQueuedOverSmtp, {});
     expect(outcomes).toContainEqual({
       messageId: "ok1",
       outcome: "sent",
@@ -800,12 +930,12 @@ describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
     });
     expect(outcomes).toContainEqual({ messageId: "bad1", outcome: "failed" });
 
-    const sent = await t.query(api.example.get, { messageId: "ok1" });
+    const sent = await t.query(api.queries.get, { messageId: "ok1" });
     expect(sent?.status).toBe("sent");
     expect(sent?.providerId).toBe("<smtp-user@example.com>");
 
     // the bounce re-queued (attempts remain under the default budget of 5)
-    const bounced = await t.query(api.example.get, { messageId: "bad1" });
+    const bounced = await t.query(api.queries.get, { messageId: "bad1" });
     expect(bounced?.status).toBe("queued");
     expect(bounced?.attempts).toBe(1);
     expect(bounced?.error).toMatch(/550 mailbox unavailable/);
@@ -813,22 +943,22 @@ describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
 
   test("flush on an empty queue is a no-op", async () => {
     const t = setup();
-    expect(await t.mutation(api.example.flushQueuedOverSmtp, {})).toEqual([]);
+    expect(await t.mutation(api.mutations.flushQueuedOverSmtp, {})).toEqual([]);
   });
 
   test("flush respects the limit", async () => {
     const t = setup();
-    for (let i = 0; i < 3; i++) {
-      vi.setSystemTime(i);
-      await t.mutation(api.example.enqueue, {
-        messageId: `f${i}`,
-        to: "user@example.com",
+    for (const index of Array.from({ length: 3 }).keys()) {
+      vi.setSystemTime(index);
+      await t.mutation(api.mutations.enqueue, {
         from: "no-reply@example.org",
+        messageId: `f${index}`,
+        payload: { html: "<p>h</p>", subject: "s" },
+        to: "user@example.com",
         transport: "smtp",
-        payload: { subject: "s", html: "<p>h</p>" },
       });
     }
-    const outcomes = await t.mutation(api.example.flushQueuedOverSmtp, {
+    const outcomes = await t.mutation(api.mutations.flushQueuedOverSmtp, {
       limit: 2,
     });
     expect(outcomes).toHaveLength(2);
@@ -839,21 +969,21 @@ describe("email — queue → SMTP send wiring (flushQueuedOverSmtp)", () => {
 describe("email — queue → JMAP send wiring (flushQueuedOverJmap)", () => {
   test("flushes queued messages over the (fake) JMAP fetch and records the outcome", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
-      messageId: "j_ok",
-      to: "user@example.com",
+    await t.mutation(api.mutations.enqueue, {
       from: "no-reply@example.org",
+      messageId: "j_ok",
+      payload: { html: "<p>Welcome</p>", subject: "Hi" },
+      to: "user@example.com",
       transport: "jmap",
-      payload: { subject: "Hi", html: "<p>Welcome</p>" },
     });
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "no-reply@example.org",
       messageId: "j_bad",
       to: "bounce@example.com",
-      from: "no-reply@example.org",
       transport: "jmap",
     });
 
-    const outcomes = await t.mutation(api.example.flushQueuedOverJmap, {});
+    const outcomes = await t.mutation(api.mutations.flushQueuedOverJmap, {});
     expect(outcomes).toContainEqual({
       messageId: "j_ok",
       outcome: "sent",
@@ -861,12 +991,12 @@ describe("email — queue → JMAP send wiring (flushQueuedOverJmap)", () => {
     });
     expect(outcomes).toContainEqual({ messageId: "j_bad", outcome: "failed" });
 
-    const sent = await t.query(api.example.get, { messageId: "j_ok" });
+    const sent = await t.query(api.queries.get, { messageId: "j_ok" });
     expect(sent?.status).toBe("sent");
     expect(sent?.providerId).toBe("jmap-user@example.com");
 
     // the bounce re-queued (attempts remain under the default budget of 5)
-    const bounced = await t.query(api.example.get, { messageId: "j_bad" });
+    const bounced = await t.query(api.queries.get, { messageId: "j_bad" });
     expect(bounced?.status).toBe("queued");
     expect(bounced?.attempts).toBe(1);
     expect(bounced?.error).toMatch(/HTTP 550/);
@@ -874,82 +1004,106 @@ describe("email — queue → JMAP send wiring (flushQueuedOverJmap)", () => {
 
   test("flush on an empty queue is a no-op", async () => {
     const t = setup();
-    expect(await t.mutation(api.example.flushQueuedOverJmap, {})).toEqual([]);
+    expect(await t.mutation(api.mutations.flushQueuedOverJmap, {})).toEqual([]);
   });
 });
 
 describe("email — multi-transport routing (flushQueuedRouted)", () => {
   test("routes each queued message to the adapter named by its transport tag", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "no-reply@example.org",
       messageId: "r_smtp",
+      payload: { html: "<p>via smtp</p>", subject: "S" },
       to: "user@example.com",
-      from: "no-reply@example.org",
       transport: "smtp",
-      payload: { subject: "S", html: "<p>via smtp</p>" },
     });
-    await t.mutation(api.example.enqueue, {
-      messageId: "r_jmap",
-      to: "user2@example.com",
+    await t.mutation(api.mutations.enqueue, {
       from: "no-reply@example.org",
+      messageId: "r_jmap",
+      payload: { html: "<p>via jmap</p>", subject: "J" },
+      to: "user2@example.com",
       transport: "jmap",
-      payload: { subject: "J", html: "<p>via jmap</p>" },
     });
 
-    const outcomes = await t.mutation(api.example.flushQueuedRouted, {});
+    const outcomes = await t.mutation(api.mutations.flushQueuedRouted, {});
     expect(outcomes).toContainEqual({
       messageId: "r_smtp",
-      transport: "smtp",
       outcome: "sent",
       providerId: "<smtp-user@example.com>",
+      transport: "smtp",
     });
     expect(outcomes).toContainEqual({
       messageId: "r_jmap",
-      transport: "jmap",
       outcome: "sent",
       providerId: "jmap-user2@example.com",
+      transport: "jmap",
     });
 
-    const smtpMsg = await t.query(api.example.get, { messageId: "r_smtp" });
-    expect(smtpMsg?.providerId).toBe("<smtp-user@example.com>");
-    const jmapMsg = await t.query(api.example.get, { messageId: "r_jmap" });
-    expect(jmapMsg?.providerId).toBe("jmap-user2@example.com");
+    const smtpMessage = await t.query(api.queries.get, { messageId: "r_smtp" });
+    expect(smtpMessage?.providerId).toBe("<smtp-user@example.com>");
+    const jmapMessage = await t.query(api.queries.get, { messageId: "r_jmap" });
+    expect(jmapMessage?.providerId).toBe("jmap-user2@example.com");
   });
 });
 
 describe("email — host/component table isolation", () => {
   test("a host note lives in the host table, separate from the component", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
+      from: "f@example.com",
       messageId: "iso",
       to: "u@example.com",
-      from: "f@example.com",
       transport: "jmap",
     });
-    await t.mutation(api.example.addNote, { messageId: "iso", note: "hi" });
-    expect(await t.query(api.example.getNote, { messageId: "iso" })).toBe("hi");
-    expect((await t.query(api.example.get, { messageId: "iso" }))?.status).toBe(
-      "queued",
-    );
+    await t.mutation(api.mutations.addNote, { messageId: "iso", note: "hi" });
+    expect(await t.query(api.queries.getNote, { messageId: "iso" })).toBe("hi");
+    await expect(
+      t.query(api.queries.get, { messageId: "iso" }),
+    ).resolves.toHaveProperty("status", "queued");
     // a note for a message with no component row is fine — fully decoupled
-    await t.mutation(api.example.addNote, { messageId: "orphan", note: "x" });
-    expect(await t.query(api.example.getNote, { messageId: "orphan" })).toBe("x");
-    expect(await t.query(api.example.get, { messageId: "orphan" })).toBeNull();
+    await t.mutation(api.mutations.addNote, { messageId: "orphan", note: "x" });
+    expect(await t.query(api.queries.getNote, { messageId: "orphan" })).toBe(
+      "x",
+    );
+    expect(await t.query(api.queries.get, { messageId: "orphan" })).toBeNull();
   });
 });
+
+/** Enqueue, claim and fail a message with `error`; returns the stored error. */
+async function failWith(error: string): Promise<string | undefined> {
+  const t = setup();
+  await t.mutation(api.mutations.enqueue, { messageId: "m_err", ...BASE });
+  await t.mutation(api.mutations.markSending, { messageId: "m_err" });
+  expect(
+    await t.mutation(api.mutations.markFailed, { error, messageId: "m_err" }),
+  ).toEqual({
+    retried: true,
+    status: "queued",
+  });
+  return t
+    .query(api.queries.get, { messageId: "m_err" })
+    .then((row) => row?.error);
+}
+
+/** `value`, or a test failure when `value` is undefined. */
+function defined<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("expected a value");
+  return value;
+}
 
 /** Settle `promise` and return the `data` of the `ConvexError` it rejected with. */
 async function convexErrorData(promise: Promise<unknown>): Promise<unknown> {
   const error = await promise.then(
-    () => undefined,
-    (reason: unknown) => reason,
+    () => "resolved",
+    (error_: unknown) => error_,
   );
   expect(error).toBeInstanceOf(ConvexError);
   return error instanceof ConvexError ? error.data : undefined;
 }
 
 /** A host parser that accepts only `{ subject: string; html: string }`. */
-function receiptParser(value: unknown): { subject: string; html: string } {
+function receiptParser(value: unknown): { html: string; subject: string } {
   if (
     typeof value !== "object" ||
     value === null ||
@@ -960,41 +1114,41 @@ function receiptParser(value: unknown): { subject: string; html: string } {
   ) {
     throw new Error("invalid payload: expected { subject, html }");
   }
-  return { subject: value.subject, html: value.html };
+  return { html: value.html, subject: value.subject };
 }
 
 const BASE = {
-  to: "u@example.com",
   from: "f@example.com",
+  to: "u@example.com",
   transport: "jmap",
 } as const;
 
 describe("email — transitions from queued without a claim", () => {
   test("markSent on a queued message is accepted", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, { messageId: "q_sent", ...BASE });
-    await t.mutation(api.example.markSent, {
+    await t.mutation(api.mutations.enqueue, { messageId: "q_sent", ...BASE });
+    await t.mutation(api.mutations.markSent, {
       messageId: "q_sent",
       providerId: "p1",
     });
-    const msg = await t.query(api.example.get, { messageId: "q_sent" });
-    expect(msg?.status).toBe("sent");
-    expect(msg?.providerId).toBe("p1");
-    expect(msg?.attempts).toBe(0);
+    const message = await t.query(api.queries.get, { messageId: "q_sent" });
+    expect(message?.status).toBe("sent");
+    expect(message?.providerId).toBe("p1");
+    expect(message?.attempts).toBe(0);
   });
 
   test("markFailed on a queued message keeps attempts and records error", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, { messageId: "q_fail", ...BASE });
-    const result = await t.mutation(api.example.markFailed, {
-      messageId: "q_fail",
+    await t.mutation(api.mutations.enqueue, { messageId: "q_fail", ...BASE });
+    const result = await t.mutation(api.mutations.markFailed, {
       error: "rejected before send",
+      messageId: "q_fail",
     });
-    expect(result).toEqual({ status: "queued", retried: true });
-    const msg = await t.query(api.example.get, { messageId: "q_fail" });
-    expect(msg?.status).toBe("queued");
-    expect(msg?.attempts).toBe(0);
-    expect(msg?.error).toBe("rejected before send");
+    expect(result).toEqual({ retried: true, status: "queued" });
+    const message = await t.query(api.queries.get, { messageId: "q_fail" });
+    expect(message?.status).toBe("queued");
+    expect(message?.attempts).toBe(0);
+    expect(message?.error).toBe("rejected before send");
   });
 });
 
@@ -1003,14 +1157,17 @@ describe("email — listByStatus ordering", () => {
     const t = setup();
     for (const [index, messageId] of ["o1", "o2", "o3"].entries()) {
       vi.setSystemTime(index * 10);
-      await t.mutation(api.example.enqueue, { messageId, ...BASE });
+      await t.mutation(api.mutations.enqueue, { messageId, ...BASE });
     }
     vi.setSystemTime(100);
-    await t.mutation(api.example.markSending, { messageId: "o1" });
-    await t.mutation(api.example.markFailed, { messageId: "o1", error: "421" });
-    const queued = await t.query(api.example.listByStatus, {
-      status: "queued",
+    await t.mutation(api.mutations.markSending, { messageId: "o1" });
+    await t.mutation(api.mutations.markFailed, {
+      error: "421",
+      messageId: "o1",
+    });
+    const queued = await t.query(api.queries.listByStatus, {
       paginationOpts: { cursor: null, numItems: 10 },
+      status: "queued",
     });
     expect(queued.page.map((m) => m.messageId)).toEqual(["o1", "o2", "o3"]);
     expect(queued.page[0]?.updatedAt).toBe(100);
@@ -1021,26 +1178,26 @@ describe("email — prune frees ids and keys", () => {
   test("a pruned messageId and idempotencyKey can be used again", async () => {
     const t = setup();
     const args = { messageId: "reuse", ...BASE, idempotencyKey: "k:reuse" };
-    await t.mutation(api.example.enqueue, args);
-    await t.mutation(api.example.markSending, { messageId: "reuse" });
-    await t.mutation(api.example.markSent, { messageId: "reuse" });
-    vi.setSystemTime(1_000);
-    expect(await t.mutation(api.example.prune, { before: 1_000 })).toBe(1);
-    expect(await t.mutation(api.example.enqueue, args)).toEqual({
-      messageId: "reuse",
+    await t.mutation(api.mutations.enqueue, args);
+    await t.mutation(api.mutations.markSending, { messageId: "reuse" });
+    await t.mutation(api.mutations.markSent, { messageId: "reuse" });
+    vi.setSystemTime(1000);
+    expect(await t.mutation(api.mutations.prune, { before: 1000 })).toBe(1);
+    expect(await t.mutation(api.mutations.enqueue, args)).toEqual({
       deduplicated: false,
+      messageId: "reuse",
     });
-    const msg = await t.query(api.example.get, { messageId: "reuse" });
-    expect(msg?.status).toBe("queued");
-    expect(msg?.idempotencyKey).toBe("k:reuse");
-    expect(msg?.createdAt).toBe(1_000);
+    const message = await t.query(api.queries.get, { messageId: "reuse" });
+    expect(message?.status).toBe("queued");
+    expect(message?.idempotencyKey).toBe("k:reuse");
+    expect(message?.createdAt).toBe(1000);
   });
 });
 
 describe("email — prune argument bounds", () => {
   test("batch 500 (the maximum) is accepted", async () => {
     const t = setup();
-    expect(await t.mutation(api.example.prune, { batch: 500 })).toBe(0);
+    expect(await t.mutation(api.mutations.prune, { batch: 500 })).toBe(0);
   });
 
   test.each([Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
@@ -1048,7 +1205,7 @@ describe("email — prune argument bounds", () => {
     async (before) => {
       const t = setup();
       expect(
-        await convexErrorData(t.mutation(api.example.prune, { before })),
+        await convexErrorData(t.mutation(api.mutations.prune, { before })),
       ).toEqual({ code: "INVALID_BEFORE", message: "before must be finite" });
     },
   );
@@ -1076,7 +1233,9 @@ describe("email — maxAttempts validation", () => {
         ),
       );
       expect(data).toEqual(invalid);
-      expect(await t.query(api.example.get, { messageId: "bad_default" })).toBeNull();
+      expect(
+        await t.query(api.queries.get, { messageId: "bad_default" }),
+      ).toBeNull();
     },
   );
 
@@ -1084,7 +1243,7 @@ describe("email — maxAttempts validation", () => {
     const t = setup();
     expect(
       await convexErrorData(
-        t.mutation(api.example.enqueue, {
+        t.mutation(api.mutations.enqueue, {
           messageId: "inf",
           ...BASE,
           maxAttempts: Number.POSITIVE_INFINITY,
@@ -1097,13 +1256,13 @@ describe("email — maxAttempts validation", () => {
 describe("email — payloadValidator on read", () => {
   test("get and listByStatus throw when a stored payload no longer matches", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, {
+    await t.mutation(api.mutations.enqueue, {
       messageId: "stale",
       ...BASE,
       payload: { subject: "old shape" },
     });
     await expect(
-      t.query(api.example.getStrict, { messageId: "stale" }),
+      t.query(api.queries.getStrict, { messageId: "stale" }),
     ).rejects.toThrow("invalid payload: expected { subject, html }");
     const outcome = await t.run(async (ctx) => {
       const strict = new Email(components.email, {
@@ -1125,16 +1284,23 @@ describe("email — error shape (ConvexError data)", () => {
     const t = setup();
     expect(
       await convexErrorData(
-        t.mutation(api.example.enqueue, { ...BASE, messageId: "" }),
+        t.mutation(api.mutations.enqueue, { ...BASE, messageId: "" }),
       ),
-    ).toEqual({ code: "INVALID_ARGUMENT", message: "messageId must not be empty" });
+    ).toEqual({
+      code: "INVALID_ARGUMENT",
+      message: "messageId must not be empty",
+    });
   });
 
   test("INVALID_MAX_ATTEMPTS", async () => {
     const t = setup();
     expect(
       await convexErrorData(
-        t.mutation(api.example.enqueue, { messageId: "m", ...BASE, maxAttempts: 0 }),
+        t.mutation(api.mutations.enqueue, {
+          messageId: "m",
+          ...BASE,
+          maxAttempts: 0,
+        }),
       ),
     ).toEqual({
       code: "INVALID_MAX_ATTEMPTS",
@@ -1144,10 +1310,10 @@ describe("email — error shape (ConvexError data)", () => {
 
   test("DUPLICATE_MESSAGE", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, { messageId: "dup", ...BASE });
+    await t.mutation(api.mutations.enqueue, { messageId: "dup", ...BASE });
     expect(
       await convexErrorData(
-        t.mutation(api.example.enqueue, { messageId: "dup", ...BASE }),
+        t.mutation(api.mutations.enqueue, { messageId: "dup", ...BASE }),
       ),
     ).toEqual({
       code: "DUPLICATE_MESSAGE",
@@ -1159,18 +1325,18 @@ describe("email — error shape (ConvexError data)", () => {
     const t = setup();
     expect(
       await convexErrorData(
-        t.mutation(api.example.markSending, { messageId: "ghost" }),
+        t.mutation(api.mutations.markSending, { messageId: "ghost" }),
       ),
     ).toEqual({ code: "NOT_FOUND", message: 'message "ghost" not found' });
   });
 
   test("TERMINAL_STATE", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, { messageId: "done", ...BASE });
-    await t.mutation(api.example.markSent, { messageId: "done" });
+    await t.mutation(api.mutations.enqueue, { messageId: "done", ...BASE });
+    await t.mutation(api.mutations.markSent, { messageId: "done" });
     expect(
       await convexErrorData(
-        t.mutation(api.example.markFailed, { messageId: "done" }),
+        t.mutation(api.mutations.markFailed, { messageId: "done" }),
       ),
     ).toEqual({
       code: "TERMINAL_STATE",
@@ -1180,11 +1346,11 @@ describe("email — error shape (ConvexError data)", () => {
 
   test("INVALID_TRANSITION", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, { messageId: "busy", ...BASE });
-    await t.mutation(api.example.markSending, { messageId: "busy" });
+    await t.mutation(api.mutations.enqueue, { messageId: "busy", ...BASE });
+    await t.mutation(api.mutations.markSending, { messageId: "busy" });
     expect(
       await convexErrorData(
-        t.mutation(api.example.markSending, { messageId: "busy" }),
+        t.mutation(api.mutations.markSending, { messageId: "busy" }),
       ),
     ).toEqual({
       code: "INVALID_TRANSITION",
@@ -1195,7 +1361,7 @@ describe("email — error shape (ConvexError data)", () => {
   test("INVALID_BATCH", async () => {
     const t = setup();
     expect(
-      await convexErrorData(t.mutation(api.example.prune, { batch: 0 })),
+      await convexErrorData(t.mutation(api.mutations.prune, { batch: 0 })),
     ).toEqual({
       code: "INVALID_BATCH",
       message: "batch must be an integer between 1 and 500",
@@ -1205,7 +1371,9 @@ describe("email — error shape (ConvexError data)", () => {
   test("INVALID_BEFORE", async () => {
     const t = setup();
     expect(
-      await convexErrorData(t.mutation(api.example.prune, { before: Number.NaN })),
+      await convexErrorData(
+        t.mutation(api.mutations.prune, { before: Number.NaN }),
+      ),
     ).toEqual({ code: "INVALID_BEFORE", message: "before must be finite" });
   });
 });
@@ -1220,33 +1388,55 @@ describe("email — input length caps (UTF-16 code units)", () => {
     ["from", MAX_ADDRESS_LENGTH],
   ] as const;
 
-  test.each(capped)("enqueue accepts %s at %d and rejects one more", async (field, max) => {
-    const t = setup();
-    const atLimit = { messageId: "m_cap", ...BASE, [field]: "a".repeat(max) };
-    await t.mutation(api.example.enqueue, atLimit);
-    const stored = await t.query(api.example.get, { messageId: atLimit.messageId });
-    expect(stored?.[field]).toBe("a".repeat(max));
+  test.each(capped)(
+    "enqueue accepts %s at %d and rejects one more",
+    async (field, max) => {
+      const t = setup();
+      const atLimit = { messageId: "m_cap", ...BASE, [field]: "a".repeat(max) };
+      await t.mutation(api.mutations.enqueue, atLimit);
+      const stored = await t.query(api.queries.get, {
+        messageId: atLimit.messageId,
+      });
+      expect(stored?.[field]).toBe("a".repeat(max));
 
-    const over = { messageId: "m_over", ...BASE, [field]: "b".repeat(max + 1) };
-    expect(await convexErrorData(t.mutation(api.example.enqueue, over))).toEqual({
-      code: "INVALID_ARGUMENT",
-      message: `${field} must be at most ${String(max)} UTF-16 code units`,
-    });
-    expect(await t.query(api.example.get, { messageId: over.messageId })).toBeNull();
-  });
+      const over = {
+        messageId: "m_over",
+        ...BASE,
+        [field]: "b".repeat(max + 1),
+      };
+      expect(
+        await convexErrorData(t.mutation(api.mutations.enqueue, over)),
+      ).toEqual({
+        code: "INVALID_ARGUMENT",
+        message: `${field} must be at most ${String(max)} UTF-16 code units`,
+      });
+      expect(
+        await t.query(api.queries.get, { messageId: over.messageId }),
+      ).toBeNull();
+    },
+  );
 
   test("length counts UTF-16 code units: 256 emoji (512 units) pass, 513 units fail", async () => {
     const t = setup();
     const emoji = "\u{1F600}".repeat(MAX_ID_LENGTH / 2);
     expect(emoji.length).toBe(MAX_ID_LENGTH);
+    // eslint-disable-next-line @typescript-eslint/no-misused-spread -- the test counts code points, which is what spreading a string yields
     expect([...emoji]).toHaveLength(MAX_ID_LENGTH / 2);
     expect(new TextEncoder().encode(emoji).length).toBe(MAX_ID_LENGTH * 2);
-    await t.mutation(api.example.enqueue, { messageId: emoji, ...BASE });
-    expect((await t.query(api.example.get, { messageId: emoji }))?.messageId).toBe(emoji);
+    await t.mutation(api.mutations.enqueue, { messageId: emoji, ...BASE });
+    await expect(
+      t
+        .query(api.queries.get, { messageId: emoji })
+        .then((result) => result?.messageId),
+    ).resolves.toBe(emoji);
 
     const oneMore = `a${emoji}`;
     expect(oneMore.length).toBe(MAX_ID_LENGTH + 1);
-    expect(await convexErrorData(t.mutation(api.example.enqueue, { messageId: oneMore, ...BASE }))).toEqual({
+    expect(
+      await convexErrorData(
+        t.mutation(api.mutations.enqueue, { messageId: oneMore, ...BASE }),
+      ),
+    ).toEqual({
       code: "INVALID_ARGUMENT",
       message: `messageId must be at most ${String(MAX_ID_LENGTH)} UTF-16 code units`,
     });
@@ -1254,11 +1444,11 @@ describe("email — input length caps (UTF-16 code units)", () => {
 
   test("markSent accepts providerId at 512, rejects 513, and a replay on sent stays a no-op", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueue, { messageId: "m_over", ...BASE });
-    await t.mutation(api.example.markSending, { messageId: "m_over" });
+    await t.mutation(api.mutations.enqueue, { messageId: "m_over", ...BASE });
+    await t.mutation(api.mutations.markSending, { messageId: "m_over" });
     expect(
       await convexErrorData(
-        t.mutation(api.example.markSent, {
+        t.mutation(api.mutations.markSent, {
           messageId: "m_over",
           providerId: "p".repeat(MAX_ID_LENGTH + 1),
         }),
@@ -1267,32 +1457,43 @@ describe("email — input length caps (UTF-16 code units)", () => {
       code: "INVALID_ARGUMENT",
       message: `providerId must be at most ${String(MAX_ID_LENGTH)} UTF-16 code units`,
     });
-    expect((await t.query(api.example.get, { messageId: "m_over" }))?.status).toBe("sending");
+    await expect(
+      t
+        .query(api.queries.get, { messageId: "m_over" })
+        .then((result) => result?.status),
+    ).resolves.toBe("sending");
 
     const atLimit = "q".repeat(MAX_ID_LENGTH);
-    await t.mutation(api.example.markSent, { messageId: "m_over", providerId: atLimit });
-    await t.mutation(api.example.markSent, {
+    await t.mutation(api.mutations.markSent, {
+      messageId: "m_over",
+      providerId: atLimit,
+    });
+    await t.mutation(api.mutations.markSent, {
       messageId: "m_over",
       providerId: "r".repeat(MAX_ID_LENGTH + 1),
     });
-    const sent = await t.query(api.example.get, { messageId: "m_over" });
+    const sent = await t.query(api.queries.get, { messageId: "m_over" });
     expect(sent?.status).toBe("sent");
     expect(sent?.providerId).toBe(atLimit);
   });
 
   test("markSent on a failed message with a providerId over 512 is TERMINAL_STATE", async () => {
     const t = setup();
-    await t.mutation(api.example.enqueueStrict, {
+    await t.mutation(api.mutations.enqueueStrict, {
       messageId: "m_failed_cap",
-      payload: { subject: "s", html: "h" },
+      payload: { html: "h", subject: "s" },
     });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await t.mutation(api.example.markSending, { messageId: "m_failed_cap" });
-      await t.mutation(api.example.markFailed, { messageId: "m_failed_cap" });
-    }
+    const failOnce = async (): Promise<void> => {
+      await t.mutation(api.mutations.markSending, {
+        messageId: "m_failed_cap",
+      });
+      await t.mutation(api.mutations.markFailed, { messageId: "m_failed_cap" });
+    };
+    await failOnce();
+    await failOnce();
     expect(
       await convexErrorData(
-        t.mutation(api.example.markSent, {
+        t.mutation(api.mutations.markSent, {
           messageId: "m_failed_cap",
           providerId: "p".repeat(MAX_ID_LENGTH + 1),
         }),
@@ -1300,24 +1501,15 @@ describe("email — input length caps (UTF-16 code units)", () => {
     ).toMatchObject({ code: "TERMINAL_STATE" });
   });
 
-  async function failWith(error: string): Promise<string | undefined> {
-    const t = setup();
-    await t.mutation(api.example.enqueue, { messageId: "m_err", ...BASE });
-    await t.mutation(api.example.markSending, { messageId: "m_err" });
-    expect(await t.mutation(api.example.markFailed, { messageId: "m_err", error })).toEqual({
-      status: "queued",
-      retried: true,
-    });
-    return (await t.query(api.example.get, { messageId: "m_err" }))?.error;
-  }
-
   test("markFailed stores an error of exactly 2048 units unchanged", async () => {
     const error = "e".repeat(MAX_ERROR_LENGTH);
     expect(await failWith(error)).toBe(error);
   });
 
   test("markFailed truncates an error of 2049 units to 2048", async () => {
-    expect(await failWith("e".repeat(MAX_ERROR_LENGTH + 1))).toBe("e".repeat(MAX_ERROR_LENGTH));
+    expect(await failWith("e".repeat(MAX_ERROR_LENGTH + 1))).toBe(
+      "e".repeat(MAX_ERROR_LENGTH),
+    );
   });
 
   test("markFailed never splits a surrogate pair at the 2048 boundary", async () => {
@@ -1332,92 +1524,131 @@ describe("email — input length caps (UTF-16 code units)", () => {
 });
 
 const legacyRow = componentSchema.tables.messages.validator;
+/** The module path convex-test serves the legacy-row seeding mutation from. */
+const LEGACY_SEED_MODULE = "../../src/component/legacySeed.ts";
 const insertLegacyRow = internalMutation({
   args: { row: legacyRow },
-  returns: v.null(),
   handler: async (ctx, { row }) => {
     await ctx.db.insert("messages", row);
     return null;
   },
+  returns: v.null(),
 });
 
-interface LegacySeed {
+type LegacySeed = {
   legacySeed: {
-    insert: FunctionReference<"mutation", "internal", { row: Infer<typeof legacyRow> }, null>;
+    insert: FunctionReference<
+      "mutation",
+      "internal",
+      { row: Infer<typeof legacyRow> },
+      null
+    >;
   };
-}
+};
 
 describe("email — rows stored by 0.1.0 with over-limit values", () => {
   test("stay readable and still transition; the old idempotencyKey no longer dedups", async () => {
     const t = convexTest(schema, modules);
     const seed = t.registerComponent<LegacySeed>("email", componentSchema, {
       ...componentModules,
-      "../../src/component/legacySeed.ts": () => Promise.resolve({ insert: insertLegacyRow }),
+      [LEGACY_SEED_MODULE]: () => Promise.resolve({ insert: insertLegacyRow }),
     });
     const longId = "i".repeat(MAX_ID_LENGTH + 1);
     const longAddress = `${"a".repeat(MAX_ADDRESS_LENGTH)}@example.com`;
     const longError = "e".repeat(MAX_ERROR_LENGTH + 100);
     const row = {
-      to: longAddress,
-      from: longAddress,
-      transport: longId,
       attempts: 0,
-      maxAttempts: 3,
       createdAt: 0,
+      from: longAddress,
+      maxAttempts: 3,
+      to: longAddress,
+      transport: longId,
       updatedAt: 0,
     };
     await t.mutation(seed.legacySeed.insert, {
       row: {
         ...row,
+        error: longError,
+        idempotencyKey: longId,
         messageId: longId,
         status: "queued",
         subjectRef: longId,
-        idempotencyKey: longId,
-        error: longError,
       },
     });
     await t.mutation(seed.legacySeed.insert, {
-      row: { ...row, messageId: "legacy_sent", status: "sent", providerId: longId, attempts: 1 },
+      row: {
+        ...row,
+        attempts: 1,
+        messageId: "legacy_sent",
+        providerId: longId,
+        status: "sent",
+      },
     });
 
-    const read = await t.query(api.example.get, { messageId: longId });
+    const read = await t.query(api.queries.get, { messageId: longId });
     expect(read).toMatchObject({
-      messageId: longId,
-      to: longAddress,
-      from: longAddress,
-      transport: longId,
-      subjectRef: longId,
-      idempotencyKey: longId,
       error: longError,
+      from: longAddress,
+      idempotencyKey: longId,
+      messageId: longId,
       status: "queued",
+      subjectRef: longId,
+      to: longAddress,
+      transport: longId,
     });
-    const listed = await t.query(api.example.listByStatus, {
+    const listed = await t.query(api.queries.listByStatus, {
+      paginationOpts: { cursor: null, numItems: 10 },
       status: "queued",
-      paginationOpts: { numItems: 10, cursor: null },
     });
     expect(listed.page.map((m) => m.messageId)).toEqual([longId]);
 
-    expect(await t.mutation(api.example.markSending, { messageId: longId })).toEqual({ attempts: 1 });
-    expect(await t.mutation(api.example.markFailed, { messageId: longId, error: longError })).toEqual({
-      status: "queued",
+    expect(
+      await t.mutation(api.mutations.markSending, { messageId: longId }),
+    ).toEqual({ attempts: 1 });
+    expect(
+      await t.mutation(api.mutations.markFailed, {
+        error: longError,
+        messageId: longId,
+      }),
+    ).toEqual({
       retried: true,
+      status: "queued",
     });
-    const failed = await t.query(api.example.get, { messageId: longId });
+    const failed = await t.query(api.queries.get, { messageId: longId });
     expect(failed?.error).toBe(longError.slice(0, MAX_ERROR_LENGTH));
     expect(failed?.to).toBe(longAddress);
 
-    await t.mutation(api.example.markSending, { messageId: longId });
-    await t.mutation(api.example.markSent, { messageId: longId, providerId: "p1" });
-    const sent = await t.query(api.example.get, { messageId: longId });
-    expect(sent).toMatchObject({ status: "sent", providerId: "p1", to: longAddress, transport: longId });
+    await t.mutation(api.mutations.markSending, { messageId: longId });
+    await t.mutation(api.mutations.markSent, {
+      messageId: longId,
+      providerId: "p1",
+    });
+    const sent = await t.query(api.queries.get, { messageId: longId });
+    expect(sent).toMatchObject({
+      providerId: "p1",
+      status: "sent",
+      to: longAddress,
+      transport: longId,
+    });
     expect(sent?.error).toBeUndefined();
 
-    await t.mutation(api.example.markSent, { messageId: "legacy_sent", providerId: "p2" });
-    expect((await t.query(api.example.get, { messageId: "legacy_sent" }))?.providerId).toBe(longId);
+    await t.mutation(api.mutations.markSent, {
+      messageId: "legacy_sent",
+      providerId: "p2",
+    });
+    await expect(
+      t
+        .query(api.queries.get, { messageId: "legacy_sent" })
+        .then((result) => result?.providerId),
+    ).resolves.toBe(longId);
 
     expect(
       await convexErrorData(
-        t.mutation(api.example.enqueue, { messageId: "m_new", ...BASE, idempotencyKey: longId }),
+        t.mutation(api.mutations.enqueue, {
+          messageId: "m_new",
+          ...BASE,
+          idempotencyKey: longId,
+        }),
       ),
     ).toEqual({
       code: "INVALID_ARGUMENT",

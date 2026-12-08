@@ -9,14 +9,13 @@
  * resolves the account / identity / mailbox ids from a JMAP session so a host need
  * not hand-wire them.
  */
-
 import type {
   JmapConfig,
   JmapDiscoverOptions,
   JmapFetch,
   JmapMessage,
-  JmapSendResult,
   JmapSender,
+  JmapSendResult,
 } from "./types.js";
 
 /** A control character (CR/LF) that must never reach a header value. */
@@ -40,45 +39,114 @@ function assertNoCrlf(label: string, value: string): void {
 }
 
 /** A JMAP `EmailAddress` (RFC 8621): an optional display name and a bare address. */
-interface EmailAddress {
-  name?: string;
+type EmailAddress = {
   email: string;
+  name?: string;
+};
+
+/** The state of `splitOnCommas` after each character. */
+type Scan = {
+  /** Inside `<...>`. */
+  angled: boolean;
+  /** The part read so far. */
+  current: string;
+  /** The previous character was a backslash inside quotes. */
+  escaped: boolean;
+  /** The parts already split off. */
+  parts: string[];
+  /** Inside double quotes. */
+  quoted: boolean;
+};
+
+/** One step of `splitOnCommas`: a backslash inside quotes keeps the next character as is. */
+function scanCharacter(state: Scan, character: string): Scan {
+  if (state.escaped) {
+    return { ...state, current: state.current + character, escaped: false };
+  }
+  if (state.quoted && character === "\\") {
+    return { ...state, current: state.current + character, escaped: true };
+  }
+  if (character === "," && !state.quoted && !state.angled) {
+    return { ...state, current: "", parts: [...state.parts, state.current] };
+  }
+  if (character === '"') {
+    return {
+      ...state,
+      current: state.current + character,
+      quoted: !state.quoted,
+    };
+  }
+  if (!state.quoted && (character === "<" || character === ">")) {
+    return {
+      ...state,
+      angled: character === "<",
+      current: state.current + character,
+    };
+  }
+  return { ...state, current: state.current + character };
 }
 
 /** Split on commas that are outside double quotes and `<...>`. */
 function splitOnCommas(raw: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let quoted = false;
-  let angled = false;
-  for (let i = 0; i < raw.length; i++) {
-    const char = raw.charAt(i);
-    if (quoted && char === "\\") {
-      current += char + raw.charAt(i + 1);
-      i++;
-      continue;
-    }
-    if (char === '"') {
-      quoted = !quoted;
-    } else if (!quoted && (char === "<" || char === ">")) {
-      angled = char === "<";
-    } else if (char === "," && !quoted && !angled) {
-      parts.push(current);
-      current = "";
-      continue;
-    }
-    current += char;
-  }
-  parts.push(current);
-  return parts.map((part) => part.trim()).filter((part) => part.length > 0);
+  const start: Scan = {
+    angled: false,
+    current: "",
+    escaped: false,
+    parts: [],
+    quoted: false,
+  };
+  const characters = Array.from({ length: raw.length }, (_, index) =>
+    raw.charAt(index),
+  );
+  const end = characters.reduce(scanCharacter, start);
+  return [...end.parts, end.current]
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
 }
 
 /** Strip the surrounding quotes and backslash escapes from a display name. */
 function unquoteName(name: string): string {
   const trimmed = name.trim();
   return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
-    ? trimmed.slice(1, -1).replace(/\\(.)/g, "$1")
+    ? trimmed.slice(1, -1).replaceAll(/\\(.)/g, "$1")
     : trimmed;
+}
+
+/** The state of `parseAddresses` after each comma-separated part. */
+type AddressScan = {
+  /** The addresses read so far. */
+  addresses: EmailAddress[];
+  /** Unquoted name parts waiting for an `<address>` part. */
+  pendingName: string[];
+  /** Unquoted names with another entry after them: dropped if an `<address>` part follows. */
+  strayNames: string[];
+};
+
+/** One comma-separated part of `parseAddresses`. */
+function scanAddressPart(state: AddressScan, part: string): AddressScan {
+  const open = part.lastIndexOf("<");
+  if (open !== -1 && part.endsWith(">")) {
+    const name = unquoteName(
+      [...state.pendingName, part.slice(0, open)].join(", "),
+    );
+    const email = part.slice(open + 1, -1).trim();
+    // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
+    const address = name === "" ? { email } : { name, email };
+    return {
+      addresses: [...state.addresses, address],
+      pendingName: [],
+      strayNames: [],
+    };
+  }
+  if (!part.includes("@") && !part.startsWith('"')) {
+    // An unquoted name segment cut off by a comma: it joins an `<address>` part right after it.
+    return { ...state, pendingName: [...state.pendingName, part] };
+  }
+  return {
+    addresses: [...state.addresses, { email: part }],
+    pendingName: [],
+    strayNames: [...state.strayNames, ...state.pendingName],
+  };
 }
 
 /**
@@ -91,33 +159,17 @@ function unquoteName(name: string): string {
  * JMAP needs the bare address in `email` and the display name in `name`.
  */
 function parseAddresses(raw: string): EmailAddress[] {
-  const addresses: EmailAddress[] = [];
-  let pendingName: string[] = [];
-  // Unquoted names with another entry after them: dropped if an `<address>` part follows.
-  let strayNames: string[] = [];
-  for (const part of splitOnCommas(raw)) {
-    const open = part.lastIndexOf("<");
-    if (open !== -1 && part.endsWith(">")) {
-      const name = unquoteName([...pendingName, part.slice(0, open)].join(", "));
-      const email = part.slice(open + 1, -1).trim();
-      addresses.push(name === "" ? { email } : { name, email });
-      pendingName = [];
-      strayNames = [];
-    } else if (!part.includes("@") && !part.startsWith('"')) {
-      // An unquoted name segment cut off by a comma: it joins an `<address>` part right after it.
-      pendingName.push(part);
-    } else {
-      addresses.push({ email: part });
-      strayNames = [...strayNames, ...pendingName];
-      pendingName = [];
-    }
-  }
-  for (const leftover of [...strayNames, ...pendingName]) {
-    addresses.push({ email: leftover });
-  }
-  return addresses;
+  const start: AddressScan = { addresses: [], pendingName: [], strayNames: [] };
+  const end = splitOnCommas(raw).reduce(scanAddressPart, start);
+  return [
+    ...end.addresses,
+    ...[...end.strayNames, ...end.pendingName].map((leftover) => ({
+      email: leftover,
+    })),
+  ];
 }
 
+// eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published .d.ts, which this change keeps identical
 /**
  * Validate a host-supplied {@link JmapConfig}: every id must be a non-empty
  * string. Throws a plain `Error` on an invalid config — the host surfaces it.
@@ -127,30 +179,147 @@ function parseAddresses(raw: string): EmailAddress[] {
  * @returns The same config, unchanged.
  */
 export function validateJmapConfig(config: JmapConfig): JmapConfig {
-  const keys = [
+  const keys: (keyof JmapConfig)[] = [
     "endpoint",
     "token",
     "accountId",
     "identityId",
     "mailboxId",
-  ] as const;
-  for (const key of keys) {
+  ];
+  const invalid = keys.find((key) => {
     const value = config[key];
-    if (typeof value !== "string" || value.trim() === "") {
-      throw new Error(`jmap config: \`${key}\` must be a non-empty string`);
-    }
+    return typeof value !== "string" || value.trim() === "";
+  });
+  if (invalid !== undefined) {
+    throw new Error(`jmap config: \`${invalid}\` must be a non-empty string`);
   }
   return config;
 }
 
+/** The parsed addresses of a checked message. */
+type CheckedMessage = {
+  /** The envelope sender: the first `from` address. */
+  mailFrom: EmailAddress;
+  /** The `to` addresses. */
+  recipients: EmailAddress[];
+  /** The `from` addresses. */
+  sender: EmailAddress[];
+};
+
+/**
+ * Check a message for `buildEmailCreate`: resolve `from`, require `to` and one of
+ * `text`/`html`, and reject CR/LF in `to`/`from`/`replyTo`/`subject`.
+ */
+function checkMessage(
+  message: JmapMessage,
+  config: Pick<JmapConfig, "from">,
+): CheckedMessage {
+  if (typeof message.to !== "string" || message.to.trim() === "") {
+    throw new Error("jmap message: `to` must be a non-empty string");
+  }
+  const from = resolveFrom(message, config);
+  if (message.text === undefined && message.html === undefined) {
+    throw new Error("jmap message: one of `text` or `html` is required");
+  }
+  assertNoCrlf("to", message.to);
+  const recipients = parseAddresses(message.to);
+  if (recipients.length === 0) {
+    throw new Error("jmap message: `to` must contain at least one address");
+  }
+  assertNoCrlf("from", from);
+  const sender = parseAddresses(from);
+  const mailFrom = sender[0];
+  if (mailFrom === undefined) {
+    throw new Error("jmap message: `from` must contain an address");
+  }
+  assertOptionalNoCrlf(message);
+  return { mailFrom, recipients, sender };
+}
+
+/** Reject CR/LF in `replyTo` and `subject` when given. */
+function assertOptionalNoCrlf(message: JmapMessage): void {
+  if (message.replyTo !== undefined) {
+    assertNoCrlf("replyTo", message.replyTo);
+  }
+  if (message.subject !== undefined) {
+    assertNoCrlf("subject", message.subject);
+  }
+}
+
+/** The sender: `message.from`, else `config.from`; one of them is required. */
+function resolveFrom(
+  message: JmapMessage,
+  config: Pick<JmapConfig, "from">,
+): string {
+  const from = message.from ?? config.from;
+  if (from === undefined || from.trim() === "") {
+    throw new Error(
+      "jmap message: `from` is required (pass `message.from` or `config.from`)",
+    );
+  }
+  return from;
+}
+
+/** The `bodyStructure` and `bodyValues` of the `Email` create object. */
+function emailBody(message: JmapMessage): {
+  bodyStructure: object;
+  bodyValues: object;
+} {
+  if (message.text !== undefined && message.html !== undefined) {
+    return {
+      bodyStructure: {
+        type: "multipart/alternative",
+        // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
+        subParts: [
+          // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
+          { type: "text/plain", partId: "text" },
+          // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
+          { type: "text/html", partId: "html" },
+        ],
+      },
+      bodyValues: {
+        text: { value: message.text },
+        // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
+        html: { value: message.html },
+      },
+    };
+  }
+  if (message.html === undefined) {
+    return {
+      // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
+      bodyStructure: { type: "text/plain", partId: "text" },
+      bodyValues: { text: { value: message.text } },
+    };
+  }
+  return {
+    // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
+    bodyStructure: { type: "text/html", partId: "html" },
+    bodyValues: { html: { value: message.html } },
+  };
+}
+
+/** `header:<name>:asText` fields for the custom headers, in their order; rejects CR/LF. */
+function headerFields(
+  headers: Record<string, string> | undefined,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).map(([key, value]) => {
+      assertNoCrlf(`headers.${key}`, key);
+      assertNoCrlf(`headers.${key}`, value);
+      return [`header:${key}:asText`, value];
+    }),
+  );
+}
+
 /** The JMAP `Email` create object plus the submission envelope for one message. */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- emitted into jmap/send.d.ts as what the published buildEmailCreate returns; it stays an interface as on main
 interface EmailCreate {
   /** The JMAP `Email/set` create object. */
   email: Record<string, unknown>;
   /** The `EmailSubmission` envelope (`mailFrom` + `rcptTo`). */
   envelope: {
     mailFrom: { email: string };
-    rcptTo: Array<{ email: string }>;
+    rcptTo: { email: string }[];
   };
 }
 
@@ -169,82 +338,21 @@ export function buildEmailCreate(
   message: JmapMessage,
   config: Pick<JmapConfig, "from" | "mailboxId">,
 ): EmailCreate {
-  if (typeof message.to !== "string" || message.to.trim() === "") {
-    throw new Error("jmap message: `to` must be a non-empty string");
-  }
-  const from = message.from ?? config.from;
-  if (from === undefined || from.trim() === "") {
-    throw new Error(
-      "jmap message: `from` is required (pass `message.from` or `config.from`)",
-    );
-  }
-  if (message.text === undefined && message.html === undefined) {
-    throw new Error("jmap message: one of `text` or `html` is required");
-  }
-  assertNoCrlf("to", message.to);
-  const recipients = parseAddresses(message.to);
-  if (recipients.length === 0) {
-    throw new Error("jmap message: `to` must contain at least one address");
-  }
-  assertNoCrlf("from", from);
-  const sender = parseAddresses(from);
-  const mailFrom = sender[0];
-  if (mailFrom === undefined) {
-    throw new Error("jmap message: `from` must contain an address");
-  }
-  if (message.replyTo !== undefined) {
-    assertNoCrlf("replyTo", message.replyTo);
-  }
-  if (message.subject !== undefined) {
-    assertNoCrlf("subject", message.subject);
-  }
-
-  let body: Record<string, unknown>;
-  if (message.text !== undefined && message.html !== undefined) {
-    body = {
-      bodyStructure: {
-        type: "multipart/alternative",
-        subParts: [
-          { type: "text/plain", partId: "text" },
-          { type: "text/html", partId: "html" },
-        ],
-      },
-      bodyValues: {
-        text: { value: message.text },
-        html: { value: message.html },
-      },
-    };
-  } else if (message.html !== undefined) {
-    body = {
-      bodyStructure: { type: "text/html", partId: "html" },
-      bodyValues: { html: { value: message.html } },
-    };
-  } else {
-    body = {
-      bodyStructure: { type: "text/plain", partId: "text" },
-      bodyValues: { text: { value: message.text } },
-    };
-  }
-
-  const email: Record<string, unknown> = {
+  const { mailFrom, recipients, sender } = checkMessage(message, config);
+  const email = {
     mailboxIds: { [config.mailboxId]: true },
+    // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
     keywords: { $seen: true },
+    // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
     from: sender,
     to: recipients,
-    ...(message.subject !== undefined ? { subject: message.subject } : {}),
-    ...(message.replyTo !== undefined
-      ? { replyTo: parseAddresses(message.replyTo) }
-      : {}),
-    ...body,
+    ...(message.subject === undefined ? {} : { subject: message.subject }),
+    ...(message.replyTo === undefined
+      ? {}
+      : { replyTo: parseAddresses(message.replyTo) }),
+    ...emailBody(message),
+    ...headerFields(message.headers),
   };
-  if (message.headers !== undefined) {
-    for (const [key, value] of Object.entries(message.headers)) {
-      assertNoCrlf(`headers.${key}`, key);
-      assertNoCrlf(`headers.${key}`, value);
-      email[`header:${key}:asText`] = value;
-    }
-  }
-
   return {
     email,
     envelope: {
@@ -253,6 +361,9 @@ export function buildEmailCreate(
     },
   };
 }
+
+/** A JMAP request body: the capabilities and the method calls. */
+type JmapRequest = { methodCalls: unknown[]; using: string[] };
 
 /**
  * Build the full JMAP request body for sending one {@link JmapMessage}: an
@@ -266,12 +377,17 @@ export function buildEmailCreate(
 export function buildSubmitRequest(
   message: JmapMessage,
   config: JmapConfig,
-): { using: string[]; methodCalls: unknown[] } {
+): { methodCalls: unknown[]; using: string[] } {
   const { email, envelope } = buildEmailCreate(message, config);
   return {
     using: [CAP_CORE, CAP_MAIL, CAP_SUBMISSION],
+    // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
     methodCalls: [
-      ["Email/set", { accountId: config.accountId, create: { draft: email } }, "0"],
+      [
+        "Email/set",
+        { accountId: config.accountId, create: { draft: email } },
+        "0",
+      ],
       [
         "EmailSubmission/set",
         {
@@ -280,6 +396,7 @@ export function buildSubmitRequest(
             sub: {
               emailId: "#draft",
               identityId: config.identityId,
+              // eslint-disable-next-line perfectionist/sort-objects -- this object goes into the JMAP request JSON, which keeps its key order from main
               envelope,
             },
           },
@@ -294,13 +411,13 @@ export function buildSubmitRequest(
 function findInvocation(
   responses: unknown[],
   name: string,
-): Record<string, unknown> | null {
-  for (const inv of responses) {
-    if (Array.isArray(inv) && inv[0] === name && isRecord(inv[1])) {
-      return inv[1];
-    }
-  }
-  return null;
+): Record<string, unknown> | undefined {
+  const invocation = responses.find(
+    (inv) => Array.isArray(inv) && inv[0] === name && isRecord(inv[1]),
+  );
+  return Array.isArray(invocation) && isRecord(invocation[1])
+    ? invocation[1]
+    : undefined;
 }
 
 /** Describe a JMAP `SetError` (its `type`, or `"unknown"`). */
@@ -314,18 +431,20 @@ function describeSetError(value: unknown): string {
  * With `fallbackId`, an entry listed under `created` without an id (the server
  * reports the object created but omits its id) yields `fallbackId`. */
 function readCreatedId(
-  args: Record<string, unknown>,
-  createId: string,
-  label: string,
-  fallbackId?: string,
+  arguments_: Record<string, unknown>,
+  {
+    createId,
+    fallbackId,
+    label,
+  }: { createId: string; fallbackId?: string; label: string },
 ): string {
-  const notCreated = args.notCreated;
+  const notCreated = arguments_.notCreated;
   if (isRecord(notCreated) && createId in notCreated) {
     throw new Error(
       `jmap: ${label} not created (${describeSetError(notCreated[createId])})`,
     );
   }
-  const created = args.created;
+  const created = arguments_.created;
   if (isRecord(created)) {
     const entry = created[createId];
     if (isRecord(entry) && typeof entry.id === "string") {
@@ -352,22 +471,31 @@ export function parseSubmitResponse(json: unknown): JmapSendResult {
   if (!isRecord(json) || !Array.isArray(json.methodResponses)) {
     throw new Error("jmap: malformed response (no methodResponses)");
   }
-  const responses = json.methodResponses;
-  for (const inv of responses) {
-    if (Array.isArray(inv) && inv[0] === "error") {
-      throw new Error(`jmap: method error (${describeSetError(inv[1])})`);
-    }
+  const responses: unknown[] = json.methodResponses;
+  const methodError = responses.find(
+    (inv): inv is unknown[] => Array.isArray(inv) && inv[0] === "error",
+  );
+  if (methodError !== undefined) {
+    throw new Error(`jmap: method error (${describeSetError(methodError[1])})`);
   }
-  const emailArgs = findInvocation(responses, "Email/set");
-  const subArgs = findInvocation(responses, "EmailSubmission/set");
-  if (emailArgs === null || subArgs === null) {
+  const emailArguments = findInvocation(responses, "Email/set");
+  const subArguments = findInvocation(responses, "EmailSubmission/set");
+  if (emailArguments === undefined || subArguments === undefined) {
     throw new Error("jmap: response missing Email/set or EmailSubmission/set");
   }
-  const emailId = readCreatedId(emailArgs, "draft", "Email");
+  const emailId = readCreatedId(emailArguments, {
+    createId: "draft",
+    label: "Email",
+  });
   // The submission is reported created even without an id, so the message went
   // out: fall back to the Email id (as `JmapSendResult.messageId` documents)
   // rather than throw, which would mark it failed and send it again on retry.
-  const messageId = readCreatedId(subArgs, "sub", "EmailSubmission", emailId);
+  const messageId = readCreatedId(subArguments, {
+    createId: "sub",
+    fallbackId: emailId,
+    label: "EmailSubmission",
+  });
+  // eslint-disable-next-line perfectionist/sort-objects -- callers get this object with its key order from main
   return { messageId, emailId };
 }
 
@@ -397,83 +525,92 @@ export async function sendViaJmap(
 ): Promise<JmapSendResult> {
   validateJmapConfig(config);
   const body = buildSubmitRequest(message, config);
-  const res = await fetchFn(config.endpoint, {
+  const response = await fetchFn(config.endpoint, {
     method: "POST",
+    // eslint-disable-next-line perfectionist/sort-objects -- the caller's fetch gets this init object with its key order from main
     headers: {
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- HTTP header name, sent as written
       Authorization: `Bearer ${config.token}`,
       "Content-Type": "application/json",
+      // eslint-disable-next-line @typescript-eslint/naming-convention, perfectionist/sort-objects -- HTTP header name, sent as written in its order from main
       Accept: "application/json",
     },
+    // eslint-disable-next-line perfectionist/sort-objects -- the caller's fetch gets this init object with its key order from main
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    throw new Error(`jmap: request failed (HTTP ${res.status})`);
+  if (!response.ok) {
+    throw new Error(`jmap: request failed (HTTP ${response.status})`);
   }
-  return parseSubmitResponse(await res.json());
+  return parseSubmitResponse(await response.json());
 }
+
+/** Where a JMAP API call goes: the API endpoint and its bearer token. */
+type JmapApi = { endpoint: string; token: string };
 
 /** POST a JMAP request and return its `methodResponses`, throwing on HTTP/shape errors. */
 async function jmapCall(
   fetchFn: JmapFetch,
-  endpoint: string,
-  token: string,
-  request: { using: string[]; methodCalls: unknown[] },
+  { endpoint, token }: JmapApi,
+  request: JmapRequest,
 ): Promise<unknown[]> {
-  const res = await fetchFn(endpoint, {
+  const response = await fetchFn(endpoint, {
     method: "POST",
+    // eslint-disable-next-line perfectionist/sort-objects -- the caller's fetch gets this init object with its key order from main
     headers: {
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- HTTP header name, sent as written
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
+      // eslint-disable-next-line @typescript-eslint/naming-convention, perfectionist/sort-objects -- HTTP header name, sent as written in its order from main
       Accept: "application/json",
     },
+    // eslint-disable-next-line perfectionist/sort-objects -- the caller's fetch gets this init object with its key order from main
     body: JSON.stringify(request),
   });
-  if (!res.ok) {
-    throw new Error(`jmap: request failed (HTTP ${res.status})`);
+  if (!response.ok) {
+    throw new Error(`jmap: request failed (HTTP ${response.status})`);
   }
-  const json = await res.json();
+  const json = await response.json();
   if (!isRecord(json) || !Array.isArray(json.methodResponses)) {
     throw new Error("jmap: malformed response (no methodResponses)");
   }
-  return json.methodResponses;
+  const responses: unknown[] = json.methodResponses;
+  return responses;
 }
+
+/** A sending identity from `Identity/get`. */
+type Identity = { email: string; id: string };
 
 /** Pick the sending identity (by `from`'s bare address, so `Name <address>`
  * matches too, else the first) from an `Identity/get` list. */
 function pickIdentity(
   list: unknown[],
-  from?: string,
-): { id: string; email: string } | null {
-  const valid: Array<{ id: string; email: string }> = [];
-  for (const item of list) {
-    if (
-      isRecord(item) &&
-      typeof item.id === "string" &&
-      typeof item.email === "string"
-    ) {
-      valid.push({ id: item.id, email: item.email });
-    }
-  }
+  from: string | undefined,
+): Identity | undefined {
+  const valid = list.flatMap((item) =>
+    isRecord(item) &&
+    typeof item.id === "string" &&
+    typeof item.email === "string"
+      ? [{ email: item.email, id: item.id }]
+      : [],
+  );
   const lower =
-    from !== undefined ? parseAddresses(from)[0]?.email.toLowerCase() : undefined;
+    from === undefined
+      ? undefined
+      : parseAddresses(from)[0]?.email.toLowerCase();
   const matched =
-    lower !== undefined
-      ? valid.find((i) => i.email.toLowerCase() === lower)
-      : undefined;
-  return matched ?? valid[0] ?? null;
+    lower === undefined
+      ? undefined
+      : valid.find((identity) => identity.email.toLowerCase() === lower);
+  return matched ?? valid[0];
 }
 
 /** Pick the mailbox to file the sent copy in: role `sent`, else `drafts`, else first. */
-function pickMailboxId(list: unknown[]): string | null {
-  const valid: Array<{ id: string; role: string | null }> = [];
-  for (const item of list) {
-    if (isRecord(item) && typeof item.id === "string") {
-      valid.push({
-        id: item.id,
-        role: typeof item.role === "string" ? item.role : null,
-      });
-    }
-  }
+function pickMailboxId(list: unknown[]): string | undefined {
+  const valid = list.flatMap((item) =>
+    isRecord(item) && typeof item.id === "string"
+      ? [{ id: item.id, role: item.role }]
+      : [],
+  );
   const sent = valid.find((m) => m.role === "sent");
   if (sent !== undefined) {
     return sent.id;
@@ -482,7 +619,83 @@ function pickMailboxId(list: unknown[]): string | null {
   if (drafts !== undefined) {
     return drafts.id;
   }
-  return valid[0]?.id ?? null;
+  return valid[0]?.id;
+}
+
+/** Fetch the JMAP session resource: its `apiUrl` and primary mail account. */
+async function fetchSession(
+  fetchFn: JmapFetch,
+  { sessionUrl, token }: Pick<JmapDiscoverOptions, "sessionUrl" | "token">,
+): Promise<{ accountId: string; endpoint: string }> {
+  const sessionResponse = await fetchFn(sessionUrl, {
+    method: "GET",
+    // eslint-disable-next-line perfectionist/sort-objects -- the caller's fetch gets this init object with its key order from main
+    headers: {
+      // eslint-disable-next-line @typescript-eslint/naming-convention -- HTTP header name, sent as written
+      Authorization: `Bearer ${token}`,
+      // eslint-disable-next-line @typescript-eslint/naming-convention, perfectionist/sort-objects -- HTTP header name, sent as written in its order from main
+      Accept: "application/json",
+    },
+  });
+  if (!sessionResponse.ok) {
+    throw new Error(
+      `jmap discover: session request failed (HTTP ${sessionResponse.status})`,
+    );
+  }
+  const session = await sessionResponse.json();
+  if (!isRecord(session) || typeof session.apiUrl !== "string") {
+    throw new Error("jmap discover: session has no apiUrl");
+  }
+  const accounts = session.primaryAccounts;
+  const mailAccount = isRecord(accounts) ? accounts[CAP_MAIL] : undefined;
+  const accountId = typeof mailAccount === "string" ? mailAccount : undefined;
+  if (accountId === undefined) {
+    throw new Error("jmap discover: no primary mail account");
+  }
+  return { accountId, endpoint: session.apiUrl };
+}
+
+/** `Identity/get`, then the identity matching `from` (else the first). */
+async function discoverIdentity(
+  fetchFn: JmapFetch,
+  api: JmapApi,
+  { accountId, from }: { accountId: string; from?: string },
+): Promise<Identity> {
+  const responses = await jmapCall(fetchFn, api, {
+    using: [CAP_CORE, CAP_SUBMISSION],
+    // eslint-disable-next-line unicorn/no-null, perfectionist/sort-objects -- JMAP `ids: null` asks for every identity (RFC 8620 /get); the JMAP request JSON keeps its key order from main
+    methodCalls: [["Identity/get", { accountId, ids: null }, "0"]],
+  });
+  const result = findInvocation(responses, "Identity/get");
+  const identity = pickIdentity(
+    result !== undefined && Array.isArray(result.list) ? result.list : [],
+    from,
+  );
+  if (identity === undefined) {
+    throw new Error("jmap discover: no sending identity found");
+  }
+  return identity;
+}
+
+/** `Mailbox/get`, then the Sent (else Drafts, else first) mailbox id. */
+async function discoverMailboxId(
+  fetchFn: JmapFetch,
+  api: JmapApi,
+  accountId: string,
+): Promise<string> {
+  const responses = await jmapCall(fetchFn, api, {
+    using: [CAP_CORE, CAP_MAIL],
+    // eslint-disable-next-line unicorn/no-null, perfectionist/sort-objects -- JMAP `ids: null` asks for every mailbox (RFC 8620 /get); the JMAP request JSON keeps its key order from main
+    methodCalls: [["Mailbox/get", { accountId, ids: null }, "0"]],
+  });
+  const result = findInvocation(responses, "Mailbox/get");
+  const mailboxId = pickMailboxId(
+    result !== undefined && Array.isArray(result.list) ? result.list : [],
+  );
+  if (mailboxId === undefined) {
+    throw new Error("jmap discover: no sent or drafts mailbox found");
+  }
+  return mailboxId;
 }
 
 /**
@@ -498,6 +711,7 @@ function pickMailboxId(list: unknown[]): string | null {
  */
 export async function discoverJmapSession(
   fetchFn: JmapFetch,
+  // eslint-disable-next-line unicorn/prevent-abbreviations -- parameter name is emitted into the published .d.ts and named in its docs
   opts: JmapDiscoverOptions,
 ): Promise<JmapConfig> {
   if (typeof opts.sessionUrl !== "string" || opts.sessionUrl.trim() === "") {
@@ -506,59 +720,26 @@ export async function discoverJmapSession(
   if (typeof opts.token !== "string" || opts.token.trim() === "") {
     throw new Error("jmap discover: `token` must be a non-empty string");
   }
-  const sres = await fetchFn(opts.sessionUrl, {
-    method: "GET",
-    headers: { Authorization: `Bearer ${opts.token}`, Accept: "application/json" },
+  const { accountId, endpoint } = await fetchSession(fetchFn, opts);
+  const api = { endpoint, token: opts.token };
+  const identity = await discoverIdentity(fetchFn, api, {
+    accountId,
+    ...(opts.from === undefined ? {} : { from: opts.from }),
   });
-  if (!sres.ok) {
-    throw new Error(`jmap discover: session request failed (HTTP ${sres.status})`);
-  }
-  const session = await sres.json();
-  if (!isRecord(session) || typeof session.apiUrl !== "string") {
-    throw new Error("jmap discover: session has no apiUrl");
-  }
-  const accounts = session.primaryAccounts;
-  const accountId = isRecord(accounts) ? accounts[CAP_MAIL] : undefined;
-  if (typeof accountId !== "string") {
-    throw new Error("jmap discover: no primary mail account");
-  }
-  const endpoint = session.apiUrl;
-
-  const idResponses = await jmapCall(fetchFn, endpoint, opts.token, {
-    using: [CAP_CORE, CAP_SUBMISSION],
-    methodCalls: [["Identity/get", { accountId, ids: null }, "0"]],
-  });
-  const idArgs = findInvocation(idResponses, "Identity/get");
-  const identity = pickIdentity(
-    idArgs !== null && Array.isArray(idArgs.list) ? idArgs.list : [],
-    opts.from,
-  );
-  if (identity === null) {
-    throw new Error("jmap discover: no sending identity found");
-  }
-
-  const mbResponses = await jmapCall(fetchFn, endpoint, opts.token, {
-    using: [CAP_CORE, CAP_MAIL],
-    methodCalls: [["Mailbox/get", { accountId, ids: null }, "0"]],
-  });
-  const mbArgs = findInvocation(mbResponses, "Mailbox/get");
-  const mailboxId = pickMailboxId(
-    mbArgs !== null && Array.isArray(mbArgs.list) ? mbArgs.list : [],
-  );
-  if (mailboxId === null) {
-    throw new Error("jmap discover: no sent or drafts mailbox found");
-  }
-
+  const mailboxId = await discoverMailboxId(fetchFn, api, accountId);
   return {
     endpoint,
     token: opts.token,
+    // eslint-disable-next-line perfectionist/sort-objects -- callers get this config with its key order from main
     accountId,
     identityId: identity.id,
     mailboxId,
+    // eslint-disable-next-line perfectionist/sort-objects -- callers get this config with its key order from main
     from: opts.from ?? identity.email,
   };
 }
 
+// eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published .d.ts, which this change keeps identical
 /**
  * Build a bound {@link JmapSender} over a resolved config and an injected
  * `fetch`: a function that sends one message and returns the normalized result.

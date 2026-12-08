@@ -1,11 +1,12 @@
 import { describe, expect, test } from "vitest";
+
 import { sendViaSmtp, toMailOptions, validateSmtpConfig } from "./send.js";
 import type { SmtpMailOptions, SmtpSendInfo, SmtpTransport } from "./types.js";
 
 /** A fake transport: records the options it received and returns a canned info. */
 function fakeTransport(info: SmtpSendInfo): {
-  transport: SmtpTransport;
   calls: SmtpMailOptions[];
+  transport: SmtpTransport;
 } {
   const calls: SmtpMailOptions[] = [];
   const transport: SmtpTransport = {
@@ -39,11 +40,11 @@ describe("validateSmtpConfig", () => {
 
   test("accepts a valid auth block and passes it through", () => {
     const c = validateSmtpConfig({
+      auth: { pass: "p", user: "u" },
       host: "h",
       port: 587,
-      auth: { user: "u", pass: "p" },
     });
-    expect(c.auth).toEqual({ user: "u", pass: "p" });
+    expect(c.auth).toEqual({ pass: "p", user: "u" });
   });
 
   test("rejects an empty or non-string host", () => {
@@ -56,7 +57,7 @@ describe("validateSmtpConfig", () => {
 
   test("rejects an out-of-range, non-integer, or non-number port", () => {
     expect(() => validateSmtpConfig({ host: "h", port: 0 })).toThrow(/port/);
-    expect(() => validateSmtpConfig({ host: "h", port: 70000 })).toThrow(
+    expect(() => validateSmtpConfig({ host: "h", port: 70_000 })).toThrow(
       /port/,
     );
     expect(() => validateSmtpConfig({ host: "h", port: 5.5 })).toThrow(/port/);
@@ -68,16 +69,16 @@ describe("validateSmtpConfig", () => {
   test("rejects an auth block with non-string credentials", () => {
     expect(() =>
       validateSmtpConfig({
+        auth: { pass: "p", user: 1 as unknown as string },
         host: "h",
         port: 25,
-        auth: { user: 1 as unknown as string, pass: "p" },
       }),
     ).toThrow(/auth/);
     expect(() =>
       validateSmtpConfig({
+        auth: { pass: 2 as unknown as string, user: "u" },
         host: "h",
         port: 25,
-        auth: { user: "u", pass: 2 as unknown as string },
       }),
     ).toThrow(/auth/);
   });
@@ -85,83 +86,88 @@ describe("validateSmtpConfig", () => {
 
 describe("toMailOptions", () => {
   test("maps every field and uses message.from when present", () => {
-    const opts = toMailOptions(
+    const options = toMailOptions(
       {
-        to: "to@example.com",
         from: "msg@example.com",
-        subject: "Hi",
-        text: "t",
+        headers: { "X-Tag": "welcome" },
         html: "<p>h</p>",
         replyTo: "r@example.com",
-        headers: { "X-Tag": "welcome" },
+        subject: "Hi",
+        text: "t",
+        to: "to@example.com",
       },
       { from: "cfg@example.com" },
     );
-    expect(opts).toEqual({
-      to: "to@example.com",
+    expect(options).toEqual({
       from: "msg@example.com",
-      subject: "Hi",
-      text: "t",
+      headers: { "X-Tag": "welcome" },
       html: "<p>h</p>",
       replyTo: "r@example.com",
-      headers: { "X-Tag": "welcome" },
+      subject: "Hi",
+      text: "t",
+      to: "to@example.com",
     });
   });
 
   test("falls back to config.from when the message omits from", () => {
-    const opts = toMailOptions(
-      { to: "to@example.com", text: "t" },
+    const options = toMailOptions(
+      { text: "t", to: "to@example.com" },
       { from: "cfg@example.com" },
     );
-    expect(opts.from).toBe("cfg@example.com");
+    expect(options.from).toBe("cfg@example.com");
     for (const key of ["subject", "html", "replyTo", "headers"]) {
-      expect(key in opts).toBe(false);
+      expect(key in options).toBe(false);
     }
   });
 
   test("rejects an empty or non-string `to`", () => {
-    expect(() => toMailOptions({ to: "", text: "t" }, {})).toThrow(/`to`/);
+    expect(() => toMailOptions({ text: "t", to: "" }, {})).toThrow(/`to`/);
     expect(() =>
-      toMailOptions({ to: 5 as unknown as string, text: "t" }, {}),
+      toMailOptions({ text: "t", to: 5 as unknown as string }, {}),
     ).toThrow(/`to`/);
   });
 
   test("rejects a missing from (neither message nor config supplies one)", () => {
-    expect(() => toMailOptions({ to: "to@example.com", text: "t" }, {})).toThrow(
-      /`from`/,
-    );
     expect(() =>
-      toMailOptions({ to: "to@example.com", from: "  ", text: "t" }, {}),
+      toMailOptions({ text: "t", to: "to@example.com" }, {}),
+    ).toThrow(/`from`/);
+    expect(() =>
+      toMailOptions({ from: "  ", text: "t", to: "to@example.com" }, {}),
     ).toThrow(/`from`/);
   });
 
   test("rejects a body with neither text nor html", () => {
     expect(() =>
-      toMailOptions({ to: "to@example.com", from: "f@example.com" }, {}),
+      toMailOptions({ from: "f@example.com", to: "to@example.com" }, {}),
     ).toThrow(/text.*html/);
   });
 
   test("accepts an html-only and a text-only body", () => {
     expect(
-      toMailOptions({ to: "t@example.com", from: "f@example.com", html: "<p>x</p>" }, {})
-        .html,
+      toMailOptions(
+        { from: "f@example.com", html: "<p>x</p>", to: "t@example.com" },
+        {},
+      ).html,
     ).toBe("<p>x</p>");
     expect(
-      toMailOptions({ to: "t@example.com", from: "f@example.com", text: "x" }, {}).text,
+      toMailOptions(
+        { from: "f@example.com", text: "x", to: "t@example.com" },
+        {},
+      ).text,
     ).toBe("x");
   });
 
   test("rejects CRLF injection in to, from, replyTo, subject, and headers", () => {
-    const base = { to: "t@example.com", from: "f@example.com", text: "x" };
+    const base = { from: "f@example.com", text: "x", to: "t@example.com" };
     expect(() =>
       toMailOptions({ ...base, to: "t@example.com\r\nBCC: e" }, {}),
     ).toThrow(/`to`/);
-    expect(() => toMailOptions({ ...base, from: "f@example.com\nDATA" }, {})).toThrow(
-      /`from`/,
-    );
-    expect(() => toMailOptions({ ...base, replyTo: "r@example.com\rX" }, {})).toThrow(
-      /`replyTo`/,
-    );
+    expect(() =>
+      toMailOptions({ ...base, from: "f@example.com\nDATA" }, {}),
+    ).toThrow(/`from`/);
+    expect(() =>
+      toMailOptions({ ...base, replyTo: "r@example.com\rX" }, {}),
+    ).toThrow(/`replyTo`/);
     expect(() =>
       toMailOptions({ ...base, subject: "Hi\r\nInjected" }, {}),
     ).toThrow(/`subject`/);
@@ -174,48 +180,52 @@ describe("toMailOptions", () => {
   });
 
   test("accepts a clean message with optional fields omitted", () => {
-    const opts = toMailOptions(
-      { to: "t@example.com", from: "f@example.com", text: "x" },
+    const options = toMailOptions(
+      { from: "f@example.com", text: "x", to: "t@example.com" },
       {},
     );
-    expect(opts.subject).toBeUndefined();
-    expect(opts.replyTo).toBeUndefined();
-    expect(opts.headers).toBeUndefined();
+    expect(options.subject).toBeUndefined();
+    expect(options.replyTo).toBeUndefined();
+    expect(options.headers).toBeUndefined();
   });
 
   test("treats explicitly undefined optional fields as absent", () => {
-    const opts = toMailOptions(
+    const options = toMailOptions(
       {
-        to: "t@example.com",
         from: undefined,
-        subject: undefined,
-        text: "x",
+        headers: undefined,
         html: undefined,
         replyTo: undefined,
-        headers: undefined,
+        subject: undefined,
+        text: "x",
+        to: "t@example.com",
       },
       { from: "cfg@example.com" },
     );
-    expect(opts).toEqual({ to: "t@example.com", from: "cfg@example.com", text: "x" });
-    expect(Object.keys(opts)).toEqual(["to", "from", "text"]);
+    expect(options).toEqual({
+      from: "cfg@example.com",
+      text: "x",
+      to: "t@example.com",
+    });
+    expect(Object.keys(options)).toEqual(["to", "from", "text"]);
   });
 });
 
 describe("sendViaSmtp (injected transport)", () => {
   test("sends through the transport and normalizes the result", async () => {
-    const { transport, calls } = fakeTransport({
-      messageId: "<smtp-1@server>",
+    const { calls, transport } = fakeTransport({
       accepted: ["to@example.com"],
+      messageId: "<smtp-1@server>",
       rejected: [],
     });
     const result = await sendViaSmtp(
       transport,
-      { to: "to@example.com", subject: "Hi", html: "<p>x</p>" },
+      { html: "<p>x</p>", subject: "Hi", to: "to@example.com" },
       { from: "no-reply@example.org" },
     );
     expect(result).toEqual({
-      messageId: "<smtp-1@server>",
       accepted: ["to@example.com"],
+      messageId: "<smtp-1@server>",
       rejected: [],
     });
     expect(calls).toHaveLength(1);
@@ -227,14 +237,14 @@ describe("sendViaSmtp (injected transport)", () => {
 
   test("flattens object-form accepted/rejected address entries", async () => {
     const { transport } = fakeTransport({
-      messageId: "<id>",
       accepted: [{ address: "ok@example.com" }, "two@example.com"],
+      messageId: "<id>",
       rejected: [{ address: "no@example.com" }],
     });
     const result = await sendViaSmtp(transport, {
-      to: "ok@example.com",
       from: "f@example.com",
       text: "x",
+      to: "ok@example.com",
     });
     expect(result.accepted).toEqual(["ok@example.com", "two@example.com"]);
     expect(result.rejected).toEqual(["no@example.com"]);
@@ -243,19 +253,19 @@ describe("sendViaSmtp (injected transport)", () => {
   test("defaults messageId to '' and accepted/rejected to [] when absent", async () => {
     const { transport } = fakeTransport({});
     const result = await sendViaSmtp(transport, {
-      to: "t@example.com",
       from: "f@example.com",
       text: "x",
+      to: "t@example.com",
     });
-    expect(result).toEqual({ messageId: "", accepted: [], rejected: [] });
+    expect(result).toEqual({ accepted: [], messageId: "", rejected: [] });
   });
 
   test("uses the default empty config when none is passed", async () => {
-    const { transport, calls } = fakeTransport({ messageId: "x" });
+    const { calls, transport } = fakeTransport({ messageId: "x" });
     await sendViaSmtp(transport, {
-      to: "t@example.com",
       from: "msg@example.com",
       text: "x",
+      to: "t@example.com",
     });
     const [call] = calls;
     if (call === undefined) throw new Error("Expected one SMTP request");
@@ -267,14 +277,18 @@ describe("sendViaSmtp (injected transport)", () => {
       sendMail: () => Promise.reject(new Error("connection refused")),
     };
     await expect(
-      sendViaSmtp(transport, { to: "t@example.com", from: "f@example.com", text: "x" }),
+      sendViaSmtp(transport, {
+        from: "f@example.com",
+        text: "x",
+        to: "t@example.com",
+      }),
     ).rejects.toThrow(/connection refused/);
   });
 
   test("rejects an invalid message before touching the transport", async () => {
-    const { transport, calls } = fakeTransport({ messageId: "x" });
+    const { calls, transport } = fakeTransport({ messageId: "x" });
     await expect(
-      sendViaSmtp(transport, { to: "", from: "f@example.com", text: "x" }),
+      sendViaSmtp(transport, { from: "f@example.com", text: "x", to: "" }),
     ).rejects.toThrow(/`to`/);
     expect(calls).toHaveLength(0);
   });
